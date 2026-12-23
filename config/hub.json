@@ -1,0 +1,19 @@
+{
+  "root": "..",
+  "port": 8766,
+  "exclude": [],
+  "sync": {
+    "enabled": true,
+    "minutes": 15
+  },
+  "qwen": {
+    "model": "qwen2.5:7b"
+  },
+  "backup": {
+    "enabled": true,
+    "hours": 3,
+    "remote": "https://github.com/canhcutdeptrai/Local-Model-AI",
+    "repo": "",
+    "machine": ""
+  }
+}

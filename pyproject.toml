@@ -1,0 +1,14 @@
+[project]
+name = "local-hub"
+version = "0.1.0"
+description = "Quản lý và đồng bộ Git cho các dự án trên máy: lõi MCP, giao diện web và dòng lệnh."
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = []
+
+[tool.ruff]
+line-length = 120
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "UP", "B", "SIM", "RUF"]

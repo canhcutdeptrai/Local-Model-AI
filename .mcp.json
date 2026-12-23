@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "projects": {
+      "command": "python3",
+      "args": ["run.py", "mcp"]
+    }
+  }
+}

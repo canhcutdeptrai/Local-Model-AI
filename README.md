@@ -33,6 +33,7 @@ Mỗi lượt, hub chạy `git fetch` cho từng dự án, rồi `git merge --ff
 | Có tệp sửa dở, bấm Đồng bộ | Thử cập nhật. Git từ chối nếu thay đổi trùng tệp, và tệp của bạn không đổi. |
 | Nhánh lệch (có commit riêng lẫn commit mới trên remote) | Giữ nguyên và báo để bạn tự gộp. |
 | Tắt "Tự cập nhật" | Chỉ tải thông tin, không đổi tệp. |
+| Tắt "Đồng bộ Git" của dự án | Bỏ qua dự án trong mọi lượt đồng bộ. Nút Đồng bộ của riêng dự án vẫn dùng được. |
 
 Hub không chạy `reset`, `rebase`, `stash` hay `push`.
 
@@ -56,6 +57,8 @@ Cách hub xử lý:
 - **Một chiều:** nguồn là Claude Code, Codex và thư mục dự án. Tệp bị xóa ở nguồn cũng bị xóa trong bản sao lưu; lịch sử Git vẫn giữ.
 - **Nhiều máy:** mỗi máy ghi vào thư mục mang tên máy, nên nhiều máy đẩy chung một repo được.
 
+Để loại một dự án khỏi bản sao lưu, mở trang chi tiết dự án và tắt **Sao lưu ngữ cảnh và lịch sử chat**. Ở lượt kế tiếp, dự án đó bị gỡ khỏi bản sao lưu và khỏi `shared-context.md`; lịch sử Git của repo sao lưu vẫn giữ các bản cũ.
+
 Để bật đẩy lên GitHub:
 
 1. Tạo một repo **riêng tư** trống trên GitHub.
@@ -63,6 +66,20 @@ Cách hub xử lý:
 3. Bấm **Sao lưu ngay**. Hub dùng đăng nhập Git sẵn có của máy, và từ chối đẩy nếu repo đang công khai.
 
 Khi chưa đặt địa chỉ repo, bản sao lưu vẫn được commit trên máy tại `data/context-backup/`.
+
+### Xem trước trong giao diện
+
+Trang chi tiết của mỗi dự án có hai mục **Ngữ cảnh** và **Lịch sử chat**, liệt kê các tệp Markdown đã sao lưu. Bấm vào một tệp để xem nội dung đã được trình bày. HTML trong tệp chỉ hiện dưới dạng chữ.
+
+### Tệp dùng chung cho các dự án
+
+Mỗi lượt sao lưu tạo lại `shared-context.md` trong thư mục sao lưu của máy. Tệp này liệt kê, cho từng dự án: thư mục mã nguồn, tệp ngữ cảnh gốc, memory, ghi chú và các phiên chat gần đây. Để AI trong một dự án lấy được dữ liệu của các dự án khác, mở trang **Sao lưu**, bấm **Sao chép dòng hướng dẫn** rồi dán vào `CLAUDE.md` hoặc `AGENTS.md` của dự án đó. Hub không tự sửa tệp trong các dự án.
+
+### Qwen và tự sao lưu khi có thay đổi
+
+Nút **Khởi chạy Qwen** ở trang Tổng quan và trang Sao lưu bật Ollama (nếu chưa chạy) rồi nạp model `qwen2.5:7b`. Khi Qwen đang bật, cứ 20 giây hub kiểm tra một lần; nếu tệp ngữ cảnh hoặc phiên chat của dự án nào thay đổi thì hub sao lưu ngay, hai lượt cách nhau ít nhất 5 phút. **Dừng Qwen** gỡ model khỏi bộ nhớ, và tắt Ollama nếu chính hub đã bật nó. Hiện Qwen chưa tham gia xử lý nội dung sao lưu.
+
+Đổi model trong `config/hub.json`: `"qwen": { "model": "qwen2.5:7b" }`.
 
 ## Đồng bộ khi không mở giao diện
 

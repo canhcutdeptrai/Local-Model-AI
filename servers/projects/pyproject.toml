@@ -1,0 +1,10 @@
+[project]
+name = "projects-mcp"
+version = "0.1.0"
+description = "MCP server `projects`: quét dự án, đồng bộ Git an toàn, ghi chú và tài liệu tham khảo"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.scripts]
+projects-mcp = "projects_mcp.server:main"
+projects-cli = "projects_mcp.cli:main"
