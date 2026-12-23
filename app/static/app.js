@@ -1,14 +1,14 @@
-import React, { useCallback, useEffect, useRef, useState } from "./vendor/react.js";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "./vendor/react.js";
 import { createRoot } from "./vendor/react-dom-client.js";
 import htm from "./vendor/htm.js";
 import markdownit from "./vendor/markdown-it.js";
 import {
-  Badge, Box, Button, Callout, Card, Code, DataList, Flex, Grid, Heading, IconButton, Link, SegmentedControl, Select,
-  Spinner, Switch, Table, Text, TextArea, TextField, Theme, Tooltip, VisuallyHidden,
+  Badge, Box, Button, Callout, Card, Code, DataList, DropdownMenu, Flex, Grid, Heading, IconButton, Link, SegmentedControl, Select,
+  Spinner, Switch, Table, Tabs, Text, TextArea, TextField, Theme, Tooltip, VisuallyHidden,
 } from "./vendor/radix-themes.js";
 import {
-  ActivityLogIcon, ArchiveIcon, ChatBubbleIcon, CodeIcon, FileTextIcon, PlayIcon, StopIcon, CopyIcon, DashboardIcon, ExclamationTriangleIcon, GearIcon, InfoCircledIcon,
-  MagnifyingGlassIcon, StackIcon, TrashIcon, UpdateIcon, UploadIcon,
+  ActivityLogIcon, ArchiveIcon, ChatBubbleIcon, CodeIcon, DotsHorizontalIcon, FileTextIcon, PlayIcon, StopIcon, CopyIcon, DashboardIcon, ExclamationTriangleIcon, GearIcon, InfoCircledIcon,
+  CheckCircledIcon, ChevronRightIcon, CrossCircledIcon, ListBulletIcon, MagnifyingGlassIcon, PersonIcon, ReaderIcon, ReloadIcon, StackIcon, TrashIcon, UpdateIcon, UploadIcon,
 } from "./vendor/radix-icons.js";
 
 const html = htm.bind(React.createElement);
@@ -20,12 +20,24 @@ markdown.renderer.rules.link_open = (tokens, index, options, env, self) => {
   return self.renderToken(tokens, index, options);
 };
 const maxRefs = 30;
-const titles = { home: "Tổng quan", projects: "Dự án", backup: "Sao lưu", activity: "Hoạt động", system: "Hệ thống" };
-const toneColors = { success: "green", danger: "red", attention: "amber", accent: "blue", secondary: "gray" };
-const syncTones = { updated: "success", error: "danger", diverged: "attention", skipped: "attention", behind: "attention" };
-const syncNames = { updated: "Đã cập nhật", error: "Lỗi", diverged: "Lệch nhánh", skipped: "Giữ nguyên", behind: "Có bản mới" };
+const titles = { home: "Tổng quan", projects: "Dự án", context: "Ngữ cảnh", backup: "Sao lưu", activity: "Hoạt động", system: "Hệ thống" };
+// Black and white carry the interface; blue marks what is selected, linked or in progress; red is kept for errors.
+const toneColors = { success: "gray", danger: "red", attention: "gray", accent: "blue", secondary: "gray" };
+const toneStyles = {
+  success: { color: "gray", variant: "soft", highContrast: true },
+  secondary: { color: "gray", variant: "outline" },
+  attention: { color: "gray", variant: "solid", highContrast: true },
+  accent: { color: "blue", variant: "soft" },
+  danger: { color: "red", variant: "soft" },
+};
+const statColors = { danger: "red", success: "blue" };
+const syncTones = { updated: "success", pushed: "success", error: "danger", diverged: "attention", skipped: "attention", behind: "attention" };
+const syncNames = { updated: "Đã pull", pushed: "Đã push", error: "Lỗi", diverged: "Lệch nhánh", skipped: "Giữ nguyên", behind: "Có bản mới" };
 const triggers = { schedule: "Theo lịch", manual: "Bấm tay", cli: "Dòng lệnh", mcp: "MCP", watch: "Khi có thay đổi" };
-const kinds = { context: "Ngữ cảnh", chat: "Lịch sử chat", shared: "Dùng chung", global: "Toàn máy" };
+const kinds = { context: "Ngữ cảnh", chat: "Lịch sử chat", shared: "Dùng chung", global: "Toàn máy", output: "Kết quả lệnh", manual: "Agent thêm" };
+const chatTools = { claude: "Claude Code", codex: "Codex" };
+const syncedKinds = ["context", "chat", "global"];
+const checkStates = { pass: { tone: "success", label: "Đạt" }, warn: { tone: "attention", label: "Lưu ý" }, fail: { tone: "danger", label: "Lỗi" } };
 const emptyBackup = { enabled: true, hours: 3, remote: "", repo: "", machine: "", running: false, lastBackup: 0, runs: [], projects: {} };
 const emptyData = { root: "", projects: [], sync: { enabled: true, minutes: 15, lastRound: 0 }, log: [], runs: [], backup: emptyBackup,
   agent: { model: "qwen2.5:7b", installed: true, serving: false, hasModel: true, loaded: false, on: false, starting: false, error: "", gapMinutes: 5 } };
@@ -64,7 +76,7 @@ function projectState(project) {
   const changes = changeCount(project);
   if (!project.git) return { tone: "secondary", label: "Không dùng Git" };
   if (project.syncing) return { tone: "accent", label: "Đang đồng bộ" };
-  if (project.sync === false) return { tone: "secondary", label: "Đã tắt đồng bộ" };
+  if (project.enabled === false) return { tone: "secondary", label: "Đã vô hiệu hóa" };
   if (project.gitError) return { tone: "danger", label: "Git báo lỗi", action: true };
   if (project.lastSync?.state === "error") return { tone: "danger", label: "Lỗi đồng bộ", action: true };
   if (!project.upstream) return { tone: "secondary", label: "Chưa theo dõi remote" };
@@ -86,6 +98,13 @@ function parseRoute() {
   if (parts[0] === "hoat-dong") return { view: "activity", project: null };
   if (parts[0] === "he-thong") return { view: "system", project: null };
   if (parts[0] === "sao-luu") return { view: "backup", project: null };
+  if (parts[0] === "ngu-canh") {
+    try {
+      return { view: "context", project: null, query: decodeURIComponent(parts.slice(1).join("/")) };
+    } catch {
+      return { view: "context", project: null, query: "" };
+    }
+  }
   if (parts[0] === "tep" && parts[1]) {
     try {
       return { view: "file", project: null, file: parts.slice(1).map(decodeURIComponent).join("/") };
@@ -100,6 +119,12 @@ function parseRoute() {
   } catch {
     return { view: "projects", project: null };
   }
+}
+
+function sizeText(bytes) {
+  if (bytes < 1024) return bytes + " B";
+  const unit = bytes < 1024 ** 2 ? ["KB", 1024] : ["MB", 1024 ** 2];
+  return (bytes / unit[1]).toLocaleString("vi-VN", { maximumFractionDigits: 1 }) + " " + unit[0];
 }
 
 function projectHref(name) {
@@ -119,8 +144,8 @@ async function copyText(text, announce, done) {
   }
 }
 
-function Tone({ tone, children }) {
-  return html`<${Badge} color=${toneColors[tone] || "gray"}>${children}<//>`;
+function Tone({ tone, size, children }) {
+  return html`<${Badge} radius="full" size=${size} ...${toneStyles[tone] || toneStyles.secondary}>${children}<//>`;
 }
 
 function Clock({ at }) {
@@ -140,9 +165,9 @@ function PageHead({ title, lead }) {
 
 function Panel({ title, count, action, children }) {
   return html`
-    <${Card} size="3" asChild>
+    <${Card} variant="surface" size="3" asChild>
       <section>
-        <${Flex} align="center" gap="2" mb="4">
+        <${Flex} align="center" gap="2" mb="4" className="panel-head">
           <${Heading} as="h2" size="4">${title}<//>
           ${count ? html`<${Badge} color="gray" radius="full">${count}<//>` : null}
           ${action && html`<${Box} ml="auto">${action}<//>`}
@@ -157,18 +182,21 @@ function Empty({ children }) {
 }
 
 // A running sync button stays focusable (aria-disabled, not disabled), so keyboard focus is not lost while it is busy.
-function SyncButton({ project, compact, onSync }) {
-  const busy = project.syncing;
-  const name = (busy ? "Đang đồng bộ " : "Đồng bộ ") + project.name;
+function SyncButton({ project, compact, primary, onSync }) {
+  const off = project.enabled === false;
+  const busy = project.syncing || off;
+  const name = off ? "Đồng bộ " + project.name + " (dự án đang bị vô hiệu hóa)"
+    : (project.syncing ? "Đang đồng bộ " : "Đồng bộ ") + project.name;
   const click = () => { if (!busy) onSync(project.name); };
-  const mark = busy ? html`<${Spinner} />` : html`<${UpdateIcon} />`;
+  const mark = project.syncing ? html`<${Spinner} />` : html`<${UpdateIcon} />`;
   if (compact) {
     return html`
-      <${Tooltip} content=${busy ? "Đang đồng bộ" : "Đồng bộ"}>
-        <${IconButton} variant="soft" aria-label=${name} aria-disabled=${busy} onClick=${click}>${mark}<//>
+      <${Tooltip} content=${off ? "Dự án đang bị vô hiệu hóa" : busy ? "Đang đồng bộ" : "Đồng bộ"}>
+        <${IconButton} variant="soft" color="gray" highContrast=${!off} aria-label=${name} aria-disabled=${busy} onClick=${click}>${mark}<//>
       <//>`;
   }
-  return html`<${Button} variant="soft" aria-label=${name} aria-disabled=${busy} onClick=${click}>${mark}<span class="btn-word">${busy ? "Đang đồng bộ" : "Đồng bộ"}</span><//>`;
+  return html`<${Button} variant=${primary && !off ? "solid" : "soft"} color="gray" highContrast=${!off} aria-label=${name} aria-disabled=${busy}
+    title=${off ? "Dự án đang bị vô hiệu hóa" : undefined} onClick=${click}>${mark}<span class="btn-word">${project.syncing ? "Đang đồng bộ" : "Đồng bộ"}</span><//>`;
 }
 
 function EventRow({ entry }) {
@@ -183,9 +211,9 @@ function EventRow({ entry }) {
 
 function Stat({ term, value, note, tone }) {
   return html`
-    <${Card} size="2">
+    <${Card} variant="surface" size="2">
       <${Text} as="p" size="2" color="gray">${term}<//>
-      <${Text} as="p" size="7" weight="bold" color=${tone ? toneColors[tone] : undefined}>${value}<//>
+      <${Text} as="p" size="7" weight="bold" color=${statColors[tone]}>${value}<//>
       <${Text} as="p" size="1" color="gray">${note}<//>
     <//>`;
 }
@@ -199,7 +227,7 @@ function QwenCard({ agent, onToggle }) {
     : blocked ? { tone: "secondary", label: "Chưa cài Ollama" }
     : { tone: "secondary", label: "Đang tắt" };
   return html`
-    <${Card} size="3" asChild>
+    <${Card} variant="surface" size="3" asChild>
       <section aria-labelledby="qwen-title">
         <${Flex} align="center" gap="3" wrap="wrap">
           <${Box} flexGrow="1" flexBasis="16rem" minWidth="0">
@@ -215,7 +243,7 @@ function QwenCard({ agent, onToggle }) {
                 : "Bật model Qwen trên máy. Khi đang bật, hub tự sao lưu mỗi khi ngữ cảnh hoặc lịch sử chat của một dự án thay đổi."}
             <//>
           <//>
-          <${Button} color=${agent.on ? "gray" : undefined} variant=${agent.on ? "soft" : "solid"} aria-disabled=${busy || blocked}
+          <${Button} color="gray" highContrast variant=${agent.on ? "soft" : "solid"} aria-disabled=${busy || blocked}
             onClick=${() => { if (!busy && !blocked) onToggle(!agent.on); }}>
             ${busy ? html`<${Spinner} />` : agent.on ? html`<${StopIcon} />` : html`<${PlayIcon} />`}
             ${busy ? "Đang khởi chạy" : agent.on ? "Dừng Qwen" : "Khởi chạy Qwen"}
@@ -257,7 +285,7 @@ function HomePage({ data, loaded, onSync, onAgent }) {
         <${Stat} term="Đang sửa dở" value=${changed.length} note="có thay đổi chưa commit" />
         <${Stat} term="Lượt gần nhất" value=${sync.lastRound ? timeAgo(sync.lastRound) : "Chưa chạy"}
           tone=${lastRun && !lastRun.ok ? "danger" : ""}
-          note=${lastRun ? (lastRun.ok ? "Thành công" : "Có lỗi") + " · " + lastRun.updated + " dự án được cập nhật"
+          note=${lastRun ? (lastRun.ok ? "Thành công" : "Có lỗi") + " · " + lastRun.updated + " pull, " + (lastRun.pushed || 0) + " push"
             : sync.enabled ? "Tự chạy mỗi " + sync.minutes + " phút" : "Tự động đồng bộ đang tắt"} />
       <//>
       <${QwenCard} agent=${data.agent} onToggle=${onAgent} />
@@ -302,7 +330,7 @@ function ProjectsPage({ data, loaded, missing, onSync, onUpdate, announce }) {
     <section class="page">
       <${PageHead} title="Dự án" lead=${loaded ? projects.length + " thư mục trong " + data.root : "Đang tải…"} />
       ${missing && html`
-        <${Callout.Root} color="amber" role="alert">
+        <${Callout.Root} color="gray" highContrast role="alert">
           <${Callout.Icon}><${ExclamationTriangleIcon} /><//>
           <${Callout.Text}>Không tìm thấy dự án «${missing}».<//>
         <//>`}
@@ -325,7 +353,6 @@ function ProjectsPage({ data, loaded, missing, onSync, onUpdate, announce }) {
               <${Table.ColumnHeaderCell} className="col-status">Trạng thái<//>
               <${Table.ColumnHeaderCell} className="col-branch">Nhánh<//>
               <${Table.ColumnHeaderCell} className="col-commit">Commit gần nhất<//>
-              <${Table.ColumnHeaderCell} className="col-auto">Đồng bộ<//>
               <${Table.ColumnHeaderCell} justify="end"><${VisuallyHidden}>Thao tác<//><//>
             <//>
           <//>
@@ -347,21 +374,40 @@ function ProjectsPage({ data, loaded, missing, onSync, onUpdate, announce }) {
                       ${project.subject ? project.subject + (project.committedAt ? " · " + timeAgo(project.committedAt) : "") : ""}
                     <//>
                   <//>
-                  <${Table.Cell} className="col-auto">
-                    ${project.git && html`
-                      <${Switch} checked=${project.sync !== false} aria-label=${"Đồng bộ Git cho " + project.name}
-                        onCheckedChange=${async (checked) => {
-                          await onUpdate(project.name, { sync: checked });
-                          announce((checked ? "Đã bật" : "Đã tắt") + " đồng bộ Git cho " + project.name + ".");
-                        }} />`}
-                  <//>
                   <${Table.Cell} justify="end" className="col-action">
-                    ${project.git && html`<${SyncButton} project=${project} onSync=${onSync} />`}
+                    <${Flex} gap="2" justify="end" align="center">
+                      ${project.git && html`<${SyncButton} project=${project} onSync=${onSync} />`}
+                      ${project.git && html`
+                        <${DropdownMenu.Root}>
+                          <${DropdownMenu.Trigger}>
+                            <${IconButton} variant="ghost" color="gray" aria-label=${"Thao tác khác với " + project.name}><${DotsHorizontalIcon} /><//>
+                          <//>
+                          <${DropdownMenu.Content} align="end">
+                            <${DropdownMenu.CheckboxItem} checked=${project.autoUpdate} disabled=${project.enabled === false}
+                              onCheckedChange=${async (checked) => {
+                                await onUpdate(project.name, { autoUpdate: checked });
+                                announce((checked ? "Đã bật" : "Đã tắt") + " tự động pull cho " + project.name + ".");
+                              }}>Tự động pull<//>
+                            <${DropdownMenu.CheckboxItem} checked=${project.autoPush} disabled=${project.enabled === false}
+                              onCheckedChange=${async (checked) => {
+                                await onUpdate(project.name, { autoPush: checked });
+                                announce((checked ? "Đã bật" : "Đã tắt") + " tự động push cho " + project.name + ".");
+                              }}>Tự động push<//>
+                            <${DropdownMenu.Separator} />
+                            <${DropdownMenu.Item} color=${project.enabled === false ? undefined : "red"} onSelect=${async () => {
+                              const enabled = project.enabled === false;
+                              await onUpdate(project.name, { enabled });
+                              announce(enabled ? "Đã kích hoạt lại " + project.name + "." : "Đã vô hiệu hóa " + project.name + ": hub sẽ không pull hay push.");
+                            }}>${project.enabled === false ? "Kích hoạt lại dự án" : "Vô hiệu hóa dự án"}<//>
+                            <${DropdownMenu.Item} asChild><a href=${projectHref(project.name)}>Mở chi tiết<//><//>
+                          <//>
+                        <//>`}
+                    <//>
                   <//>
                 <//>`;
             })}
           <//>
-        <//>` : loaded && html`<${Card} size="3"><${Empty}>${emptyText}<//><//>`}
+        <//>` : loaded && html`<${Card} variant="surface" size="3"><${Empty}>${emptyText}<//><//>`}
     </section>`;
 }
 
@@ -473,13 +519,187 @@ function RefsPanel({ project, onUpdate, announce, showError }) {
             <${TextField.Root} id="ref-input" maxLength="500" aria-label="Liên kết hoặc đường dẫn mới"
               placeholder="Dán liên kết hoặc đường dẫn…" value=${text} onChange=${(event) => setText(event.target.value)} />
           <//>
-          <${Button} type="submit" variant="soft">Thêm<//>
+          <${Button} type="submit" variant="soft" color="gray" highContrast>Thêm<//>
         <//>
       </form>
     <//>`;
 }
 
-function ProjectPage({ project, files, onSync, onUpdate, announce, showError }) {
+// Searches the hub's index. Agents use the same index through ctx_search and get these same passages.
+function SearchPanel({ project, names, initial, label }) {
+  const [text, setText] = useState(initial || "");
+  const [scope, setScope] = useState(project || "all");
+  const [state, setState] = useState({ query: "", hits: null, error: "", busy: false });
+  const turn = useRef(0);
+  const run = useCallback(async (query, where) => {
+    query = query.trim();
+    if (!query) return;
+    const mine = ++turn.current;
+    setState((now) => ({ ...now, busy: true, error: "" }));
+    try {
+      const answer = await api("GET", "/api/search?q=" + encodeURIComponent(query) + (where !== "all" ? "&project=" + encodeURIComponent(where) : ""));
+      if (mine === turn.current) setState({ query, hits: answer.result[0]?.hits || [], error: "", busy: false });
+    } catch (failure) {
+      if (mine === turn.current) setState({ query, hits: null, error: failure.message, busy: false });
+    }
+  }, []);
+  useEffect(() => { if (initial) run(initial, scope); }, []);
+  const { hits } = state;
+  return html`
+    <section class="search-panel" aria-label=${label}>
+      <form role="search" onSubmit=${(event) => { event.preventDefault(); run(text, scope); }}>
+        <${Flex} gap="2" wrap="wrap" align="center">
+          <${Box} flexGrow="1" flexBasis="14rem" minWidth="0">
+            <${TextField.Root} size="3" type="search" value=${text} aria-label=${label} placeholder="Ví dụ: đăng nhập OTP, verifyToken, lỗi deploy…"
+              onChange=${(event) => setText(event.target.value)}>
+              <${TextField.Slot}><${MagnifyingGlassIcon} /><//>
+            <//>
+          <//>
+          ${names && html`
+            <${Select.Root} size="3" value=${scope} onValueChange=${(value) => { setScope(value); run(text, value); }}>
+              <${Select.Trigger} aria-label="Phạm vi tìm" />
+              <${Select.Content}>
+                <${Select.Item} value="all">Mọi dự án<//>
+                ${names.map((name) => html`<${Select.Item} key=${name} value=${name}>${name}<//>`)}
+              <//>
+            <//>`}
+          <${Button} size="3" type="submit" color="gray" highContrast aria-disabled=${state.busy}>${state.busy ? html`<${Spinner} />` : html`<${MagnifyingGlassIcon} />`}Tìm<//>
+        <//>
+      </form>
+      <${Text} as="p" size="2" color="gray" mt="2" role="status">
+        ${state.error ? "" : hits === null ? "Gõ có dấu hay không dấu đều được. Kết quả là các đoạn khớp nhất, không phải cả tệp."
+          : hits.length ? hits.length + " đoạn khớp nhất với «" + state.query + "»." : "Không có đoạn nào khớp với «" + state.query + "»."}
+      <//>
+      ${state.error && html`
+        <${Callout.Root} color="red" role="alert" mt="2">
+          <${Callout.Icon}><${ExclamationTriangleIcon} /><//>
+          <${Callout.Text}>${state.error}<//>
+        <//>`}
+      ${hits && hits.length > 0 && html`
+        <ol class="hits">
+          ${hits.map((hit) => {
+            const name = hit.title || hit.label.split("/").pop();
+            return html`
+              <li key=${hit.project + "|" + hit.label + "|" + hit.seq}>
+                <${Card} variant="surface" size="2">
+                  <${Flex} gap="2" align="center" wrap="wrap" mb="2">
+                    ${!project && html`<${Tone} tone="accent">${hit.project || "Toàn máy"}<//>`}
+                    <${Tone} tone="secondary">${kinds[hit.kind] || hit.kind}<//>
+                    <${Text} size="2" weight="medium" className="hit-name">${name}<//>
+                    ${syncedKinds.includes(hit.kind) && html`<${Link} size="2" href=${fileHref(hit.label)} aria-label=${"Mở tệp " + hit.label}>Mở tệp<//>`}
+                  <//>
+                  ${hit.heading && hit.snippet.startsWith("…") && html`<${Text} as="p" size="1" color="gray" mb="2">Mục: ${hit.heading}<//>`}
+                  <div class="markdown snippet" dangerouslySetInnerHTML=${{ __html: markdown.render(hit.snippet) }}></div>
+                <//>
+              </li>`;
+          })}
+        </ol>`}
+    </section>`;
+}
+
+// The short state block an agent gets from ctx_resume when it starts or resumes work on the project.
+function ResumePanel({ name, stamp, announce }) {
+  const [text, setText] = useState(null);
+  useEffect(() => {
+    let current = true;
+    api("GET", "/api/resume?name=" + encodeURIComponent(name))
+      .then((answer) => { if (current) setText(answer.result); })
+      .catch(() => { if (current) setText(""); });
+    return () => { current = false; };
+  }, [name, stamp]);
+  return html`
+    <${Panel} title="Khối trạng thái cho agent" action=${text ? html`
+      <${Button} variant="soft" color="gray" highContrast onClick=${() => copyText(text, announce, "Đã sao chép khối trạng thái.")}><${CopyIcon} />Sao chép<//>` : null}>
+      <${Text} as="p" size="2" color="gray" mb="3">
+        Tóm tắt tối đa 2 KB về dự án. Agent lấy khối này bằng công cụ <${Code} variant="ghost" color="gray">ctx_resume<//> khi bắt đầu phiên, thay vì đọc lại cả lịch sử.
+      <//>
+      ${text === null ? html`<${Empty}>Đang tải…<//>` : text ? html`<pre class="state-block" tabIndex="0" aria-label="Khối trạng thái">${text}</pre>`
+        : html`<${Empty}>Chưa tạo được khối trạng thái.<//>`}
+    <//>`;
+}
+
+function ContextPage({ query, names, stamp, announce, showError }) {
+  const [stats, setStats] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => api("GET", "/api/context").then((answer) => setStats(answer.result)).catch(() => {}), []);
+  useEffect(() => { load(); }, [load, stamp]);
+  const reindex = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const answer = await api("POST", "/api/reindex", { rebuild: true });
+      announce("Đã lập chỉ mục lại " + answer.result.indexed + " tệp từ bản sao lưu.");
+      await load();
+    } catch (failure) {
+      showError("Không lập chỉ mục lại được. " + failure.message);
+    }
+    setBusy(false);
+  };
+  const remove = async (source) => {
+    try {
+      await api("POST", "/api/purge", { project: source.project, label: source.label });
+      announce("Đã xóa " + source.label + " khỏi chỉ mục.");
+      await load();
+    } catch (failure) {
+      showError("Không xóa được. " + failure.message);
+    }
+  };
+  return html`
+    <section class="page">
+      <${PageHead} title="Ngữ cảnh" lead="Duyệt tệp ngữ cảnh và lịch sử chat theo dự án, hoặc tìm trong tất cả. Agent tìm cùng chỉ mục này qua MCP nên chỉ nhận đoạn khớp, không phải cả tệp." />
+      <${SearchPanel} key=${query} names=${names} initial=${query} label="Tìm trong ngữ cảnh và lịch sử chat" />
+      <${Grid} columns=${{ initial: "2", md: "4" }} gap="4">
+        <${Stat} term="Nguồn" value=${stats ? stats.sources : "…"} note="tệp, phiên chat, kết quả lệnh" />
+        <${Stat} term="Đoạn" value=${stats ? stats.chunks.toLocaleString("vi-VN") : "…"} note="mỗi đoạn tối đa 4 KB" />
+        <${Stat} term="Dung lượng" value=${stats ? sizeText(stats.bytes) : "…"} note="nằm trong data/context.db" />
+        <${Stat} term="Giữ ngoài ngữ cảnh" value=${stats ? stats.keptOut.toLocaleString("vi-VN") + "%" : "…"}
+          note=${stats ? "qua MCP: " + stats.searches + " lượt tìm, " + stats.runs + " lượt chạy lệnh" : ""} tone=${stats?.keptOut ? "success" : ""} />
+      <//>
+      <${Grid} columns=${{ initial: "1", md: "3fr 2fr" }} gap="4" align="start">
+        <${Panel} title="Chỉ mục theo dự án" count=${stats?.projects.length} action=${html`
+          <${Button} variant="soft" color="gray" highContrast aria-disabled=${busy} onClick=${reindex}>${busy ? html`<${Spinner} />` : html`<${ReloadIcon} />`}Lập chỉ mục lại<//>`}>
+          ${stats?.projects.length ? html`
+            <${Table.Root} variant="ghost">
+              <${Table.Header}>
+                <${Table.Row}>
+                  <${Table.ColumnHeaderCell}>Dự án<//>
+                  <${Table.ColumnHeaderCell} justify="end">Nguồn<//>
+                  <${Table.ColumnHeaderCell} justify="end">Đoạn<//>
+                  <${Table.ColumnHeaderCell} justify="end">Dung lượng<//>
+                <//>
+              <//>
+              <${Table.Body}>
+                ${stats.projects.map((row) => html`
+                  <${Table.Row} key=${row.project}>
+                    <${Table.RowHeaderCell}>${row.project ? html`<${Link} href=${projectHref(row.project)}>${row.project}<//>` : "Toàn máy"}<//>
+                    <${Table.Cell} justify="end">${row.sources}<//>
+                    <${Table.Cell} justify="end">${row.chunks}<//>
+                    <${Table.Cell} justify="end">${sizeText(row.bytes || 0)}<//>
+                  <//>`)}
+              <//>
+            <//>` : stats && html`<${Empty}>Chỉ mục còn trống. Chạy một lượt sao lưu ở trang Sao lưu, hub sẽ lập chỉ mục ngay sau đó.<//>`}
+        <//>
+        <${Panel} title="Agent đã thêm" count=${stats?.recent.length}>
+          ${stats?.recent.length ? html`
+            <ul class="rows">
+              ${stats.recent.map((source) => html`
+                <li key=${source.project + "|" + source.label}>
+                  <${Tone} tone="secondary">${kinds[source.kind] || source.kind}<//>
+                  <span class="grow">${source.title || source.label}</span>
+                  <${Tooltip} content="Xóa khỏi chỉ mục">
+                    <${IconButton} variant="ghost" color="gray" aria-label=${"Xóa khỏi chỉ mục: " + (source.title || source.label)}
+                      onClick=${() => remove(source)}><${TrashIcon} /><//>
+                  <//>
+                  <span class="wide">${source.project} · ${sizeText(source.bytes)} · ${timeAgo(source.indexed_at)}</span>
+                </li>`)}
+            </ul>` : html`<${Empty}>Kết quả lệnh dài (ctx_execute) và nội dung agent tự thêm (ctx_index) sẽ hiện ở đây.<//>`}
+        <//>
+      <//>
+    </section>`;
+}
+
+function ProjectPage({ project, files, stamp, onSync, onUpdate, announce, showError }) {
+  const [tab, setTab] = useState("overview");
   const context = files.filter((file) => file.kind === "context");
   const chats = files.filter((file) => file.kind === "chat");
   const [detail, setDetail] = useState(null);
@@ -527,9 +747,12 @@ function ProjectPage({ project, files, onSync, onUpdate, announce, showError }) 
           <${Text} size="2" color="gray">${project.name}<//>
         <//>
       </nav>
-      <${Flex} justify="between" align="start" gap="4" wrap="wrap">
+      <${Flex} justify="between" align="center" gap="4" wrap="wrap">
         <${Box} minWidth="0">
-          <${Heading} as="h1" size="7" tabIndex="-1">${project.name}<//>
+          <${Flex} align="center" gap="3" wrap="wrap">
+            <${Heading} as="h1" size="7" tabIndex="-1">${project.name}<//>
+            <${Tone} tone=${state.tone} size="2">${state.label}<//>
+          <//>
           <${Flex} align="center" gap="2" mt="1">
             <${Code} variant="ghost" color="gray" className="path">${project.path}<//>
             <${Tooltip} content="Sao chép đường dẫn">
@@ -537,87 +760,116 @@ function ProjectPage({ project, files, onSync, onUpdate, announce, showError }) 
             <//>
           <//>
         <//>
-        <${Badge} size="2" color=${toneColors[state.tone]}>${state.label}<//>
+        <${Flex} gap="3" align="center" wrap="wrap">
+          <${Button} variant="outline" color="gray" highContrast asChild><a href=${"vscode://file" + encodeURI(project.path)}><${CodeIcon} />Mở trong VS Code</a><//>
+          ${project.git && html`<${SyncButton} project=${project} primary onSync=${onSync} />`}
+        <//>
       <//>
       ${message && html`
-        <${Callout.Root} color=${toneColors[message.tone]}>
+        <${Callout.Root} color=${toneColors[message.tone]} highContrast=${toneColors[message.tone] === "gray"}>
           <${Callout.Icon}>${message.tone === "accent" ? html`<${InfoCircledIcon} />` : html`<${ExclamationTriangleIcon} />`}<//>
           <${Callout.Text}>${message.text}<//>
         <//>`}
-      <${Flex} gap="4" align="center" wrap="wrap">
-        ${project.git && html`<${SyncButton} project=${project} onSync=${onSync} />`}
-        <${Button} variant="outline" asChild><a href=${"vscode://file" + encodeURI(project.path)}><${CodeIcon} />Mở trong VS Code</a><//>
-      <//>
-      <${Grid} columns=${{ initial: "1", md: "3fr 2fr" }} gap="4" align="start">
-        <${Flex} direction="column" gap="4" minWidth="0">
-          ${project.git && html`
-            <${Panel} title="Git">
-              <${DataList.Root} orientation=${{ initial: "vertical", sm: "horizontal" }}>
-                <${Fact} term="Nhánh">${project.branch || "Không rõ"}<//>
-                ${project.head && html`
-                  <${Fact} term="Commit hiện tại">
-                    <${Code} variant="ghost" color="gray">${project.head}<//>${" " + project.subject + (project.committedAt ? " · " + timeAgo(project.committedAt) : "")}
-                  <//>`}
-                ${project.remote && html`
-                  <${Fact} term="Remote">
-                    ${/^https?:\/\//.test(project.remote)
-                      ? html`<${Link} href=${project.remote.replace(/\.git$/, "")} target="_blank" rel="noopener noreferrer">${project.remote}<//>`
-                      : project.remote}
-                  <//>`}
-                ${!project.gitError && html`
-                  <${Fact} term="So với remote">
-                    ${!project.upstream ? "Nhánh chưa theo dõi nhánh nào trên remote"
-                      : !project.ahead && !project.behind ? "Khớp với remote theo lần tải gần nhất"
-                      : "Đi trước " + project.ahead + " commit · chậm " + project.behind + " commit"}
-                  <//>`}
-                ${!project.gitError && html`<${Fact} term="Thay đổi trên máy">${changes || "Không có"}<//>`}
-                <${Fact} term="Đồng bộ gần nhất">${sync ? timeAgo(sync.at) + " · " + sync.message : "Chưa đồng bộ lần nào"}<//>
-              <//>
-            <//>`}
-          ${project.git && detail?.incoming.length > 0 && html`
-            <${Panel} title="Commit mới trên remote" count=${project.behind || detail.incoming.length}>
-              <ol class="rows">${detail.incoming.map((commit) => html`<${CommitRow} key=${commit.hash} commit=${commit} />`)}</ol>
-            <//>`}
-          ${project.git && detail?.changes.length > 0 && html`
-            <${Panel} title="Thay đổi chưa commit" count=${detail.changesTotal}>
-              <ul class="rows">
-                ${detail.changes.map((change) => html`
-                  <li key=${change.path}><${Code} variant="ghost" color="gray">${change.code}<//><span class="grow">${change.path}</span></li>`)}
-                ${detail.changesTotal > detail.changes.length && html`
-                  <li><${Text} color="gray">… và ${detail.changesTotal - detail.changes.length} tệp khác.<//></li>`}
-              </ul>
-            <//>`}
-          ${project.git && html`
-            <${Panel} title="Commit gần đây">
-              ${!detail ? html`<${Empty}>Đang tải…<//>`
-                : !detail.commits.length ? html`<${Empty}>Chưa có commit nào.<//>`
-                : html`<ol class="rows">${detail.commits.map((commit) => html`<${CommitRow} key=${commit.hash} commit=${commit} />`)}</ol>`}
-            <//>`}
+      <${Tabs.Root} value=${tab} onValueChange=${setTab}>
+        <${Tabs.List} aria-label="Các phần của dự án">
+          <${Tabs.Trigger} value="overview">Tổng quan<//>
+          <${Tabs.Trigger} value="context">Ngữ cảnh<span class="tab-count">${context.length}</span><//>
+          <${Tabs.Trigger} value="chats">Lịch sử chat<span class="tab-count">${chats.length}</span><//>
+          <${Tabs.Trigger} value="settings">Cài đặt<//>
         <//>
-        <${Flex} direction="column" gap="4" minWidth="0">
-          <${Panel} title="Cài đặt dự án">
-            <${Flex} direction="column" gap="4">
+        <${Tabs.Content} value="overview">
+          <${Grid} columns=${{ initial: "1", md: "3fr 2fr" }} gap="4" align="start" pt="4">
+            <${Flex} direction="column" gap="4" minWidth="0">
               ${project.git && html`
-                <${Option} id="opt-sync" label="Đồng bộ Git" checked=${project.sync !== false}
-                  note="Khi tắt, hub bỏ qua dự án này trong các lượt đồng bộ theo lịch và Đồng bộ tất cả. Nút Đồng bộ của riêng dự án vẫn dùng được."
-                  onChange=${(checked) => set({ sync: checked }, "đồng bộ Git")} />
-                <${Option} id="opt-auto" label="Tự cập nhật từ Git" checked=${project.autoUpdate} disabled=${project.sync === false}
-                  note="Khi tắt, hub chỉ tải thông tin từ remote và báo có bản mới, không đổi tệp của dự án."
-                  onChange=${(checked) => set({ autoUpdate: checked }, "tự cập nhật")} />`}
-              <${Option} id="opt-backup" label="Sao lưu ngữ cảnh và lịch sử chat" checked=${project.backup !== false}
-                note="Khi tắt, dự án này bị gỡ khỏi bản sao lưu và tệp dùng chung ở lượt sao lưu kế tiếp. Lịch sử Git của repo sao lưu vẫn giữ các bản cũ."
-                onChange=${(checked) => set({ backup: checked }, "sao lưu")} />
+                <${Panel} title="Git">
+                  <${DataList.Root} orientation=${{ initial: "vertical", sm: "horizontal" }}>
+                    <${Fact} term="Nhánh">${project.branch || "Không rõ"}<//>
+                    ${project.head && html`
+                      <${Fact} term="Commit hiện tại">
+                        <${Code} variant="ghost" color="gray">${project.head}<//>${" " + project.subject + (project.committedAt ? " · " + timeAgo(project.committedAt) : "")}
+                      <//>`}
+                    ${project.remote && html`
+                      <${Fact} term="Remote">
+                        ${/^https?:\/\//.test(project.remote)
+                          ? html`<${Link} href=${project.remote.replace(/\.git$/, "")} target="_blank" rel="noopener noreferrer">${project.remote}<//>`
+                          : project.remote}
+                      <//>`}
+                    ${!project.gitError && html`
+                      <${Fact} term="So với remote">
+                        ${!project.upstream ? "Nhánh chưa theo dõi nhánh nào trên remote"
+                          : !project.ahead && !project.behind ? "Khớp với remote theo lần tải gần nhất"
+                          : "Đi trước " + project.ahead + " commit · chậm " + project.behind + " commit"}
+                      <//>`}
+                    ${!project.gitError && html`<${Fact} term="Thay đổi trên máy">${changes || "Không có"}<//>`}
+                    <${Fact} term="Đồng bộ gần nhất">${sync ? timeAgo(sync.at) + " · " + sync.message : "Chưa đồng bộ lần nào"}<//>
+                  <//>
+                <//>`}
+              ${project.git && detail?.incoming.length > 0 && html`
+                <${Panel} title="Commit mới trên remote" count=${project.behind || detail.incoming.length}>
+                  <ol class="rows">${detail.incoming.map((commit) => html`<${CommitRow} key=${commit.hash} commit=${commit} />`)}</ol>
+                <//>`}
+              ${project.git && detail?.changes.length > 0 && html`
+                <${Panel} title="Thay đổi chưa commit" count=${detail.changesTotal}>
+                  <ul class="rows">
+                    ${detail.changes.map((change) => html`
+                      <li key=${change.path}><${Code} variant="ghost" color="gray">${change.code}<//><span class="grow">${change.path}</span></li>`)}
+                    ${detail.changesTotal > detail.changes.length && html`
+                      <li><${Text} color="gray">… và ${detail.changesTotal - detail.changes.length} tệp khác.<//></li>`}
+                  </ul>
+                <//>`}
+              ${project.git && html`
+                <${Panel} title="Commit gần đây">
+                  ${!detail ? html`<${Empty}>Đang tải…<//>`
+                    : !detail.commits.length ? html`<${Empty}>Chưa có commit nào.<//>`
+                    : html`<ol class="rows">${detail.commits.map((commit) => html`<${CommitRow} key=${commit.hash} commit=${commit} />`)}</ol>`}
+                <//>`}
+              ${!project.git && html`<${Panel} title="Git"><${Empty}>Thư mục này không dùng Git.<//><//>`}
+            <//>
+            <${Flex} direction="column" gap="4" minWidth="0">
+              <${NotesPanel} project=${project} onUpdate=${onUpdate} />
+              <${RefsPanel} project=${project} onUpdate=${onUpdate} announce=${announce} showError=${showError} />
             <//>
           <//>
-          <${NotesPanel} project=${project} onUpdate=${onUpdate} />
-          <${RefsPanel} project=${project} onUpdate=${onUpdate} announce=${announce} showError=${showError} />
-          <${Panel} title="Ngữ cảnh" count=${context.length}>
-            ${context.length ? html`<${FileRows} files=${context} />`
-              : html`<${Empty}>Chưa có tệp ngữ cảnh nào của dự án này trong bản sao lưu.<//>`}
+        <//>
+        <${Tabs.Content} value="context">
+          <${Flex} direction="column" gap="4" pt="4">
+            <${SearchPanel} project=${project.name} label=${"Tìm trong ngữ cảnh và lịch sử chat của " + project.name} />
+            <${Grid} columns=${{ initial: "1", md: "1fr 1fr" }} gap="4" align="start">
+              <${Panel} title="Tệp ngữ cảnh" count=${context.length}>
+                ${context.length ? html`<${FileRows} files=${context} />`
+                  : html`<${Empty}>Chưa có tệp ngữ cảnh nào của dự án này trong bản sao lưu.<//>`}
+              <//>
+              <${ResumePanel} name=${project.name} stamp=${stamp} announce=${announce} />
+            <//>
           <//>
-          <${Panel} title="Lịch sử chat" count=${chats.length}>
-            ${chats.length ? html`<${FileRows} files=${chats} />`
-              : html`<${Empty}>Chưa có phiên chat Claude Code hay Codex nào của dự án này trong bản sao lưu.<//>`}
+        <//>
+        <${Tabs.Content} value="chats">
+          <${Box} pt="4">
+            <${Panel} title="Lịch sử chat" count=${chats.length}>
+              ${chats.length ? html`<${FileRows} files=${chats} />`
+                : html`<${Empty}>Chưa có phiên chat Claude Code hay Codex nào của dự án này trong bản sao lưu.<//>`}
+            <//>
+          <//>
+        <//>
+        <${Tabs.Content} value="settings">
+          <${Box} pt="4" maxWidth="720px">
+            <${Panel} title="Cài đặt dự án">
+              <${Flex} direction="column" gap="4">
+                ${project.git && html`
+                  <${Option} id="opt-enabled" label="Cho phép hub pull và push" checked=${project.enabled !== false}
+                    note="Khi tắt, dự án bị vô hiệu hóa: hub không tải, không pull và không push dự án này, kể cả khi bấm Đồng bộ."
+                    onChange=${(checked) => set({ enabled: checked }, "pull và push")} />
+                  <${Option} id="opt-auto" label="Tự động pull" checked=${project.autoUpdate} disabled=${project.enabled === false}
+                    note="Mỗi lượt đồng bộ, hub cập nhật dự án lên bản mới nhất khi an toàn. Khi tắt, hub chỉ báo có bản mới."
+                    onChange=${(checked) => set({ autoUpdate: checked }, "tự động pull")} />
+                  <${Option} id="opt-push" label="Tự động push" checked=${project.autoPush} disabled=${project.enabled === false}
+                    note="Mỗi lượt đồng bộ, hub đẩy các commit bạn đã tạo lên nhánh đang theo dõi. Hub không tự commit và không đẩy đè (force)."
+                    onChange=${(checked) => set({ autoPush: checked }, "tự động push")} />`}
+                <${Option} id="opt-backup" label="Sao lưu ngữ cảnh và lịch sử chat" checked=${project.backup !== false}
+                  note="Khi tắt, dự án này bị gỡ khỏi bản sao lưu và tệp dùng chung ở lượt sao lưu kế tiếp. Lịch sử Git của repo sao lưu vẫn giữ các bản cũ."
+                  onChange=${(checked) => set({ backup: checked }, "sao lưu")} />
+              <//>
+            <//>
           <//>
         <//>
       <//>
@@ -635,7 +887,7 @@ function ActivityPage({ data, loaded }) {
               <li key=${run.at}>
                 <${Clock} at=${run.at} />
                 <${Tone} tone=${run.ok ? "success" : "danger"}>${run.ok ? "Thành công" : "Có lỗi"}<//>
-                <span class="grow">${run.projects} dự án: ${run.updated} cập nhật, ${run.current} đã mới nhất, ${run.held} giữ nguyên, ${run.error} lỗi</span>
+                <span class="grow">${run.projects} dự án: ${run.updated} pull, ${run.pushed || 0} push, ${run.current} đã mới nhất, ${run.held} giữ nguyên, ${run.error} lỗi</span>
                 <${Text} size="1" color="gray">${(triggers[run.trigger] || run.trigger) + " · " + run.seconds.toLocaleString("vi-VN") + " giây"}<//>
               </li>`)}
           </ol>` : loaded && html`<${Empty}>Chưa chạy lượt đồng bộ nào.<//>`}
@@ -659,7 +911,7 @@ function BackupPage({ backup, agent, catalog, loaded, onRun, onSave, onAgent, an
     <section class="page">
       <${PageHead} title="Sao lưu" lead="Ngữ cảnh và lịch sử chat của từng dự án được chép vào một repo Git riêng, rồi đẩy lên GitHub." />
       ${loaded && !backup.remote && html`
-        <${Callout.Root} color="amber">
+        <${Callout.Root} color="gray" highContrast>
           <${Callout.Icon}><${InfoCircledIcon} /><//>
           <${Callout.Text}>Chưa đặt repo GitHub, nên bản sao lưu chỉ nằm trên máy này. Hãy tạo một repo riêng tư trên GitHub rồi dán địa chỉ vào mục Cài đặt bên dưới.<//>
         <//>`}
@@ -675,7 +927,7 @@ function BackupPage({ backup, agent, catalog, loaded, onRun, onSave, onAgent, an
       <${Grid} columns=${{ initial: "1", md: "3fr 2fr" }} gap="4" align="start">
         <${Flex} direction="column" gap="4" minWidth="0">
           <${Panel} title="Trạng thái" action=${html`
-            <${Button} aria-disabled=${backup.running} onClick=${() => { if (!backup.running) onRun(); }}>
+            <${Button} color="gray" highContrast aria-disabled=${backup.running} onClick=${() => { if (!backup.running) onRun(); }}>
               ${backup.running ? html`<${Spinner} />` : html`<${UploadIcon} />`}${backup.running ? "Đang sao lưu" : "Sao lưu ngay"}
             <//>`}>
             <${DataList.Root} orientation=${{ initial: "vertical", sm: "horizontal" }}>
@@ -717,10 +969,12 @@ function BackupPage({ backup, agent, catalog, loaded, onRun, onSave, onAgent, an
                 <${Code} variant="ghost" color="gray">shared-context.md<//> liệt kê thư mục, tệp ngữ cảnh, memory và lịch sử chat của mọi dự án.
                 Đưa tệp này cho một dự án để AI trong dự án đó lấy được dữ liệu của các dự án khác: dán dòng hướng dẫn vào
                 <${Code} variant="ghost" color="gray">CLAUDE.md<//> hoặc <${Code} variant="ghost" color="gray">AGENTS.md<//> của dự án.
+                Để dự án đó dùng được cả công cụ tìm kiếm và khối trạng thái của hub, chép thêm tệp
+                <${Code} variant="ghost" color="gray">docs/LOCAL-HUB.md<//> của Local Hub vào dự án.
               <//>
               <${Flex} gap="2" wrap="wrap" mb="4">
-                <${Button} variant="soft" onClick=${() => copyText(hint, announce, "Đã sao chép dòng hướng dẫn.")}><${CopyIcon} />Sao chép dòng hướng dẫn<//>
-                <${Button} variant="outline" onClick=${() => copyText(catalog.shared, announce, "Đã sao chép đường dẫn.")}><${CopyIcon} />Sao chép đường dẫn tệp<//>
+                <${Button} variant="soft" color="gray" highContrast onClick=${() => copyText(hint, announce, "Đã sao chép dòng hướng dẫn.")}><${CopyIcon} />Sao chép dòng hướng dẫn<//>
+                <${Button} variant="outline" color="gray" highContrast onClick=${() => copyText(catalog.shared, announce, "Đã sao chép đường dẫn.")}><${CopyIcon} />Sao chép đường dẫn tệp<//>
               <//>
               ${common.length > 0 && html`<${FileRows} files=${common} />`}`
               : html`<${Empty}>Tệp này được tạo ở lượt sao lưu đầu tiên.<//>`}
@@ -755,7 +1009,7 @@ function BackupPage({ backup, agent, catalog, loaded, onRun, onSave, onAgent, an
                     <${TextField.Root} id="backup-remote" value=${typed} aria-describedby="backup-remote-note"
                       placeholder="https://github.com/tai-khoan/repo.git" onChange=${(event) => setRemote(event.target.value)} />
                   <//>
-                  <${Button} type="submit" variant="soft">Lưu<//>
+                  <${Button} type="submit" variant="soft" color="gray" highContrast>Lưu<//>
                 <//>
                 <${Text} as="p" size="1" color="gray" mt="2" id="backup-remote-note">
                   Hub dùng đăng nhập Git sẵn có của máy để đẩy, và từ chối đẩy lên repo công khai. Để trống nếu chỉ muốn giữ bản sao lưu trên máy.
@@ -780,8 +1034,145 @@ function BackupPage({ backup, agent, catalog, loaded, onRun, onSave, onAgent, an
     </section>`;
 }
 
+// The name a backed-up file is listed under: a chat by its title, a context file by its path inside the project.
+function fileLabel(file) {
+  const parts = file.path.split("/");
+  if (file.kind === "chat") return file.title || parts[parts.length - 1];
+  return parts.slice(file.project ? 2 : file.kind === "global" ? 1 : 0).join("/");
+}
+
+// Chat files are named <year>-<month>-<day>-<id>.md.
+function chatDay(file) {
+  const found = /^(\d{4})-(\d\d)-(\d\d)-/.exec(file.path.split("/").pop());
+  return found ? found[3] + "/" + found[2] + "/" + found[1] : "";
+}
+
+// Every backed-up file, grouped the way the backup folder is laid out: project, then context files and chats by tool.
+function FileTree({ files, current }) {
+  const [query, setQuery] = useState("");
+  const key = searchKey(query.trim());
+  const shown = key ? files.filter((file) => searchKey(file.project + " " + file.path + " " + file.title).includes(key)) : files;
+  const projects = new Map();
+  const common = [];
+  for (const file of shown) {
+    if (!file.project) {
+      common.push(file);
+      continue;
+    }
+    if (!projects.has(file.project)) projects.set(file.project, {});
+    const groups = projects.get(file.project);
+    const group = file.kind === "chat" ? file.path.split("/")[2] : "context";
+    (groups[group] = groups[group] || []).push(file);
+  }
+  const names = [...projects.keys()].sort((a, b) => a.localeCompare(b, "vi"));
+  const currentProject = files.find((file) => file.path === current)?.project;
+  useEffect(() => {
+    document.querySelector('.tree [aria-current="page"]')?.scrollIntoView({ block: "nearest" });
+  }, [current]);
+  const item = (file) => {
+    const label = fileLabel(file);
+    return html`
+      <li key=${file.path}>
+        <a class="tree-item" href=${fileHref(file.path)} title=${label} aria-current=${file.path === current ? "page" : undefined}>
+          ${file.kind === "chat" ? html`<${ChatBubbleIcon} aria-hidden="true" />` : html`<${FileTextIcon} aria-hidden="true" />`}
+          <span class="tree-name">${label}</span>
+          ${file.kind === "chat" && html`<span class="tree-note">${chatDay(file).slice(0, 5)}</span>`}
+        </a>
+      </li>`;
+  };
+  const group = (title, list) => list?.length ? html`
+    <div class="tree-group" key=${title}>
+      <p class="tree-label">${title}<span class="tree-count">${list.length}</span></p>
+      <ul>${list.map(item)}</ul>
+    </div>` : null;
+  return html`
+    <nav class="tree-nav" aria-label="Tệp ngữ cảnh và lịch sử chat đã sao lưu">
+      <${TextField.Root} type="search" value=${query} placeholder="Lọc theo tên tệp, tiêu đề, dự án…" aria-label="Lọc tệp đã sao lưu"
+        onChange=${(event) => setQuery(event.target.value)}>
+        <${TextField.Slot}><${MagnifyingGlassIcon} /><//>
+      <//>
+      ${!shown.length && html`<${Text} as="p" size="2" color="gray" mt="3">
+        ${files.length ? "Không có tệp nào khớp." : "Chưa có tệp nào. Chạy một lượt sao lưu ở trang Sao lưu."}<//>`}
+      ${names.map((name) => {
+        const groups = projects.get(name);
+        const total = Object.values(groups).reduce((sum, list) => sum + list.length, 0);
+        const others = Object.keys(groups).filter((tool) => tool !== "context" && !chatTools[tool]).sort();
+        return html`
+          <details key=${name} class="tree-folder" open=${Boolean(key) || name === currentProject}>
+            <summary><${ChevronRightIcon} aria-hidden="true" /><span class="tree-name">${name}</span><span class="tree-count">${total}</span></summary>
+            ${group("Ngữ cảnh", groups.context && [...groups.context].sort((a, b) => a.path.localeCompare(b.path)))}
+            ${Object.keys(chatTools).map((tool) => group("Chat · " + chatTools[tool], groups[tool]))}
+            ${others.map((tool) => group("Chat · " + tool, groups[tool]))}
+          </details>`;
+      })}
+      ${common.length > 0 && html`
+        <details class="tree-folder" open=${Boolean(key) || (Boolean(current) && !currentProject)}>
+          <summary><${ChevronRightIcon} aria-hidden="true" /><span class="tree-name">Dùng chung và toàn máy</span><span class="tree-count">${common.length}</span></summary>
+          <div class="tree-group"><ul>${[...common].sort((a, b) => a.path.localeCompare(b.path)).map(item)}</ul></div>
+        </details>`}
+    </nav>`;
+}
+
+// The context section: the file tree on one side, the search page or one file on the other.
+function Browser({ files, current, children }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => setOpen(false), [current]);
+  return html`
+    <div class="browser">
+      <aside class=${"tree" + (open ? " open" : "")}>
+        <${Button} className="tree-toggle" variant="soft" color="gray" highContrast aria-expanded=${open} aria-controls="tree-body" onClick=${() => setOpen(!open)}>
+          <${ListBulletIcon} />${open ? "Ẩn danh sách tệp" : "Duyệt tệp"}<span class="tab-count">${files.length}</span>
+        <//>
+        <div class="tree-body" id="tree-body"><${FileTree} files=${files} current=${current} /></div>
+      </aside>
+      <div class="browser-main">${children}</div>
+    </div>`;
+}
+
+// A backed-up chat is one Markdown file: a short header, then a "## Người dùng" or "## Trợ lý" heading for each turn.
+function splitChat(text) {
+  const head = [];
+  const turns = [];
+  let turn = null;
+  let fence = false;
+  for (const line of text.split("\n")) {
+    if (/^\s*(```|~~~)/.test(line)) fence = !fence;
+    const mark = !fence && /^## (Người dùng|Trợ lý)(?: · (\d{4}-\d\d-\d\d \d\d:\d\d))?\s*$/.exec(line);
+    if (mark) {
+      turn = { role: mark[1] === "Người dùng" ? "user" : "assistant", at: mark[2] || "", lines: [] };
+      turns.push(turn);
+    } else {
+      (turn ? turn.lines : head).push(line);
+    }
+  }
+  // The page already shows the title, so the file's first heading is left out of the header.
+  return { head: head.join("\n").replace(/^\s*# .*\n/, "").trim(), turns: turns.map((entry) => ({ ...entry, text: entry.lines.join("\n") })) };
+}
+
+function ChatView({ text, tool }) {
+  const chat = useMemo(() => splitChat(text), [text]);
+  if (!chat.turns.length) return html`<div class="markdown" dangerouslySetInnerHTML=${{ __html: markdown.render(text) }}></div>`;
+  return html`
+    <div class="chat">
+      ${chat.head && html`<div class="markdown chat-head" dangerouslySetInnerHTML=${{ __html: markdown.render(chat.head) }}></div>`}
+      ${chat.turns.map((turn, index) => {
+        const who = turn.role === "user" ? "Người dùng" : tool || "Trợ lý";
+        return html`
+          <section key=${index} class=${"turn turn-" + turn.role} aria-label=${who + (turn.at ? ", " + turn.at : "")}>
+            <header class="turn-head">
+              ${turn.role === "user" ? html`<${PersonIcon} aria-hidden="true" />` : html`<${ChatBubbleIcon} aria-hidden="true" />`}
+              <span class="turn-who">${who}</span>
+              ${turn.at && html`<time dateTime=${turn.at.replace(" ", "T")}>${turn.at}</time>`}
+            </header>
+            <div class="markdown" dangerouslySetInnerHTML=${{ __html: markdown.render(turn.text) }}></div>
+          </section>`;
+      })}
+    </div>`;
+}
+
 function FilePage({ path, files, announce }) {
   const [state, setState] = useState({ path: "", text: null, file: "", error: "" });
+  const [mode, setMode] = useState("preview");
   const entry = files.find((file) => file.path === path);
   const stamp = entry?.modified || 0;
   useEffect(() => {
@@ -794,38 +1185,68 @@ function FilePage({ path, files, announce }) {
   const parts = path.split("/");
   const project = parts.length > 2 && parts[0] !== "_global" ? parts[0] : "";
   const name = parts[parts.length - 1];
+  const chat = project && parts[1] === "chats";
+  const tool = chat ? chatTools[parts[2]] || parts[2] : "";
   const ready = state.path === path && state.text !== null;
+  const lines = useMemo(() => ready ? state.text.replace(/\n$/, "").split("\n") : [], [ready, state.text]);
+  const turns = useMemo(() => chat && ready ? splitChat(state.text).turns.length : 0, [chat, ready, state.text]);
+  const crumbs = project ? [chat ? "Lịch sử chat" : "Ngữ cảnh", ...(chat ? [tool] : parts.slice(2, -1))]
+    : [parts[0] === "_global" ? "Toàn máy" : "Dùng chung"];
   return html`
     <article class="page">
       <nav aria-label="Đường dẫn">
         <${Flex} gap="2" align="center" wrap="wrap">
-          ${project ? html`
-            <${Link} size="2" href="#/du-an">Dự án<//>
+          <${Link} size="2" href="#/ngu-canh">Ngữ cảnh<//>
+          ${project && html`
             <${Text} size="2" color="gray" aria-hidden="true">/<//>
-            <${Link} size="2" href=${projectHref(project)}>${project}<//>`
-            : html`<${Link} size="2" href="#/sao-luu">Sao lưu<//>`}
+            <${Link} size="2" href=${projectHref(project)}>${project}<//>`}
+          ${crumbs.map((crumb, index) => html`
+            <${React.Fragment} key=${index}>
+              <${Text} size="2" color="gray" aria-hidden="true">/<//>
+              <${Text} size="2" color="gray">${crumb}<//>
+            <//>`)}
           <${Text} size="2" color="gray" aria-hidden="true">/<//>
-          <${Text} size="2" color="gray">${name}<//>
+          <${Text} size="2" weight="medium">${name}<//>
         <//>
       </nav>
-      <${Flex} justify="between" align="start" gap="4" wrap="wrap">
-        <${Box} minWidth="0">
-          <${Heading} as="h1" size="6" tabIndex="-1">${entry?.title || name}<//>
-          <${Flex} align="center" gap="2" mt="1" wrap="wrap">
-            <${Tone} tone="secondary">${kinds[entry?.kind] || "Tệp sao lưu"}<//>
-            <${Code} variant="ghost" color="gray" className="path">${path}<//>
-            ${entry && html`<${Text} size="1" color="gray">Sao lưu ${timeAgo(entry.modified)}<//>`}
-          <//>
+      <header>
+        <${Heading} as="h1" size="6" tabIndex="-1">${entry?.title || name}<//>
+        <${Flex} align="center" gap="2" mt="2" wrap="wrap">
+          <${Tone} tone=${chat ? "accent" : "secondary"}>${chat ? tool : kinds[entry?.kind] || "Tệp sao lưu"}<//>
+          ${chat && chatDay({ path }) && html`<${Text} size="2" color="gray">Phiên ngày ${chatDay({ path })}<//>`}
+          ${turns > 0 && html`<${Text} size="2" color="gray">· ${turns} lượt<//>`}
+          ${entry && html`<${Text} size="2" color="gray">${chat ? "· " : ""}Sao lưu ${timeAgo(entry.modified)}<//>`}
         <//>
-        ${ready && html`
-          <${Button} variant="soft" onClick=${() => copyText(state.file, announce, "Đã sao chép đường dẫn.")}><${CopyIcon} />Sao chép đường dẫn<//>`}
-      <//>
+      </header>
       ${state.error && state.path === path && html`
         <${Callout.Root} color="red" role="alert">
           <${Callout.Icon}><${ExclamationTriangleIcon} /><//>
           <${Callout.Text}>${state.error}<//>
         <//>`}
-      ${ready ? html`<${Card} size="3"><div class="markdown" dangerouslySetInnerHTML=${{ __html: markdown.render(state.text) }}></div><//>`
+      ${ready ? html`
+        <section class="file-box" aria-label=${"Nội dung tệp " + name}>
+          <div class="file-bar">
+            <${FileTextIcon} aria-hidden="true" />
+            <span class="file-name">${name}</span>
+            <span class="file-meta">${lines.length.toLocaleString("vi-VN")} dòng · ${sizeText(entry?.size ?? state.text.length)}</span>
+            <${SegmentedControl.Root} size="1" value=${mode} onValueChange=${setMode} aria-label="Cách hiển thị tệp">
+              <${SegmentedControl.Item} value="preview">Xem trước<//>
+              <${SegmentedControl.Item} value="code">Mã nguồn<//>
+            <//>
+            <${Tooltip} content="Sao chép nội dung Markdown">
+              <${IconButton} variant="ghost" color="gray" aria-label="Sao chép nội dung Markdown"
+                onClick=${() => copyText(state.text, announce, "Đã sao chép nội dung tệp.")}><${CopyIcon} /><//>
+            <//>
+            <${Tooltip} content="Sao chép đường dẫn tệp trên máy">
+              <${IconButton} variant="ghost" color="gray" aria-label="Sao chép đường dẫn tệp trên máy"
+                onClick=${() => copyText(state.file, announce, "Đã sao chép đường dẫn.")}><${CodeIcon} /><//>
+            <//>
+          </div>
+          ${mode === "code" ? html`
+            <pre class="code-view" tabIndex="0" aria-label="Mã nguồn Markdown">${lines.map((line, index) => html`<span class="line" key=${index}>${line + "\n"}</span>`)}</pre>`
+            : html`<div class="file-body">${chat ? html`<${ChatView} text=${state.text} tool=${tool} />`
+              : html`<div class="markdown" dangerouslySetInnerHTML=${{ __html: markdown.render(state.text) }}></div>`}</div>`}
+        </section>`
         : !state.error && html`<${Empty}>Đang tải…<//>`}
     </article>`;
 }
@@ -838,7 +1259,7 @@ function Part({ name, description, status, tone }) {
     </li>`;
 }
 
-function SystemPage({ sync, system, onSave }) {
+function SystemPage({ sync, system, doctor, onSave }) {
   return html`
     <section class="page">
       <${PageHead} title="Hệ thống" lead="Lịch đồng bộ, các cách gọi hub và nơi lưu cấu hình, dữ liệu." />
@@ -868,12 +1289,25 @@ function SystemPage({ sync, system, onSave }) {
           <//>
         <//>
       <//>
+      ${doctor && html`
+        <${Panel} title="Kiểm tra hệ thống" count=${doctor.filter((check) => check.state !== "pass").length}>
+          <ul class="rows">
+            ${doctor.map((check) => html`
+              <li key=${check.name}>
+                ${check.state === "pass" ? html`<${CheckCircledIcon} aria-hidden="true" />`
+                  : check.state === "fail" ? html`<${CrossCircledIcon} aria-hidden="true" />` : html`<${InfoCircledIcon} aria-hidden="true" />`}
+                <span class="grow"><${Text} as="div" weight="medium">${check.name}<//><${Text} as="div" color="gray" className="path">${check.detail}<//></span>
+                <${Tone} tone=${checkStates[check.state].tone}>${checkStates[check.state].label}<//>
+                ${check.fix && html`<span class="wide">${check.fix}</span>`}
+              </li>`)}
+          </ul>
+        <//>`}
       ${system && html`
         <${Panel} title="Thành phần">
           <ul class="rows">
             <${Part} name="Giao diện web" description="Trang này. Chạy bằng python3 run.py, tự đồng bộ theo chu kỳ khi đang mở."
               status="Đang chạy" tone="success" />
-            <${Part} name="Máy chủ MCP projects" description="Để Claude Code gọi hub bằng công cụ. Khai báo trong .mcp.json."
+            <${Part} name="Máy chủ MCP projects" description="Để Claude Code và Codex gọi hub bằng công cụ: quản lý dự án, tìm ngữ cảnh (ctx_search), chạy lệnh có giới hạn đầu ra (ctx_execute)."
               status=${system.tools.length + " công cụ"} tone="accent" />
             <${Part} name="Dòng lệnh" description="python3 run.py sync chạy một lượt đồng bộ, python3 run.py backup chạy một lượt sao lưu, python3 run.py status in trạng thái."
               status="Sẵn sàng" tone="secondary" />
@@ -894,7 +1328,7 @@ function SystemPage({ sync, system, onSave }) {
             <${Fact} term="Bỏ qua">${system.exclude.length ? system.exclude.join(", ") : "Không bỏ qua thư mục nào"}<//>
             <${Fact} term="Tệp cấu hình"><${Code} variant="ghost" color="gray">${system.configFile}<//><//>
             <${Fact} term="Thư mục dữ liệu">
-              <${Code} variant="ghost" color="gray">${system.dataDir}<//> · state.json giữ ghi chú, tài liệu tham khảo và nhật ký; sync-run.log ghi một dòng cho mỗi lượt.
+              <${Code} variant="ghost" color="gray">${system.dataDir}<//> · state.json giữ ghi chú, tài liệu tham khảo và nhật ký; context.db là chỉ mục ngữ cảnh; sync-run.log ghi một dòng cho mỗi lượt.
             <//>
             <${Fact} term="Cổng">${system.port}<//>
           <//>
@@ -921,6 +1355,8 @@ function App() {
   const [live, setLive] = useState("");
   const [route, setRoute] = useState(parseRoute);
   const [system, setSystem] = useState(null);
+  const [doctor, setDoctor] = useState(null);
+  const [find, setFind] = useState("");
   const [catalog, setCatalog] = useState({ folder: "", shared: "", files: [] });
   const latest = useRef(emptyData);
   const timer = useRef(0);
@@ -983,7 +1419,7 @@ function App() {
       await api("POST", "/api/sync", name ? { project: name } : { all: true });
       change((now) => ({
         ...now,
-        projects: now.projects.map((project) => project.git && (name ? project.name === name : project.sync !== false)
+        projects: now.projects.map((project) => project.git && (name ? project.name === name : project.enabled !== false)
           ? { ...project, syncing: true } : project),
       }));
       setLive(name ? "Đang đồng bộ " + name + "." : "Đang đồng bộ tất cả dự án.");
@@ -1063,13 +1499,22 @@ function App() {
   useEffect(() => {
     if (route.view === "system") {
       api("GET", "/api/system").then((answer) => setSystem(answer.result)).catch(() => {});
+      api("GET", "/api/doctor").then((answer) => setDoctor(answer.result)).catch(() => {});
     }
+    if (route.view === "context") setFind(route.query || "");
     document.title = (route.view === "project" ? route.project : route.view === "file" ? route.file.split("/").pop() : titles[route.view]) + " · Local Hub";
     if (moved.current) {
       document.querySelector("main h1")?.focus({ preventScroll: true });
       scrollTo(0, 0);
     }
   }, [route]);
+
+  // A message stays in the snackbar for a few seconds, then makes room for the next one.
+  useEffect(() => {
+    if (!live) return undefined;
+    const hide = setTimeout(() => setLive(""), 6000);
+    return () => clearTimeout(hide);
+  }, [live]);
 
   // The list of backed-up files is read again after every backup.
   useEffect(() => {
@@ -1078,9 +1523,9 @@ function App() {
 
   const { projects, sync, agent } = data;
   const syncing = projects.some((project) => project.syncing);
-  const allBusy = syncing || !projects.some((project) => project.git && project.sync !== false);
+  const allBusy = syncing || !projects.some((project) => project.git && project.enabled !== false);
   const section = route.view === "project" ? "projects"
-    : route.view === "file" ? (route.file.split("/").length > 2 && !route.file.startsWith("_global/") ? "projects" : "backup")
+    : route.view === "file" ? "context"
     : route.view;
   const shown = route.view === "project" ? projects.find((project) => project.name === route.project) : null;
   const roundStatus = !loaded ? ""
@@ -1088,51 +1533,56 @@ function App() {
     : !sync.enabled ? "Tự động đồng bộ đang tắt"
     : sync.lastRound ? "Đồng bộ gần nhất: " + timeAgo(sync.lastRound)
     : "Chưa chạy lượt đồng bộ nào";
-  const nav = (view, href, icon, text, count) => html`
-    <a class="nav-item" href=${href} aria-current=${section === view ? "page" : undefined}>
-      ${icon}${text}${count ? html`<${Badge} color="gray" radius="full">${count}<//>` : null}
+  const nav = (view, href, icon, text) => html`
+    <a class=${"nav-item" + (view === "system" ? " nav-extra" : "")} href=${href} aria-current=${section === view ? "page" : undefined}>
+      ${icon}<span class="nav-word">${text}</span>
     </a>`;
+  const names = [...new Set([...projects.map((project) => project.name), ...Object.keys(data.backup.projects)])]
+    .sort((a, b) => a.localeCompare(b, "vi"));
+  const qwenBusy = agent.starting || !agent.installed;
 
   return html`
-    <${Theme} appearance=${dark ? "dark" : "light"} accentColor="indigo" grayColor="slate" radius="medium">
+    <${Theme} appearance=${dark ? "dark" : "light"} accentColor="blue" grayColor="gray" radius="medium">
       <a class="skip-link" href="#main" onClick=${(event) => {
         event.preventDefault();
         document.getElementById("main").focus();
       }}>Đến nội dung chính</a>
-      <div class="shell">
-        <aside class="sidebar">
-          <a class="brand" href="#/">
+      <div class=${"shell" + (live ? " has-snack" : "")}>
+        <header class="appbar">
+          <a class="brand" href="#/" aria-label="Local Hub, về trang Tổng quan">
             <span class="brand-mark" aria-hidden="true"><${ArchiveIcon} width="20" height="20" /></span>
-            <span>
-              <${Text} as="div" size="3" weight="bold">Local Hub<//>
-              <${Text} as="div" size="1" color="gray"><small>Quản lý dự án trên máy</small><//>
-            </span>
+            <span class="brand-word">Local Hub</span>
           </a>
-          <nav class="nav-list" aria-label="Điều hướng chính">
+          <form class="searchbar" role="search" onSubmit=${(event) => {
+            event.preventDefault();
+            const query = find.trim();
+            location.hash = "#/ngu-canh" + (query ? "/" + encodeURIComponent(query) : "");
+          }}>
+            <${MagnifyingGlassIcon} aria-hidden="true" />
+            <input type="search" value=${find} aria-label="Tìm trong ngữ cảnh và lịch sử chat của mọi dự án"
+              placeholder="Tìm trong ngữ cảnh và lịch sử chat…" onChange=${(event) => setFind(event.target.value)} />
+          </form>
+          <button type="button" class=${"bar-button" + (agent.on ? " on" : "")} aria-disabled=${qwenBusy}
+            aria-label=${agent.starting ? "Đang khởi chạy Qwen" : agent.on ? "Dừng Qwen" : "Khởi chạy Qwen"}
+            title=${agent.installed ? "Model " + agent.model + " chạy qua Ollama trên máy này" : "Cần cài Ollama để chạy Qwen"}
+            onClick=${() => { if (!qwenBusy) toggleAgent(!agent.on); }}>
+            ${agent.starting ? html`<${Spinner} />` : agent.on ? html`<${StopIcon} />` : html`<${PlayIcon} />`}
+            <span class="bar-word">${agent.starting ? "Đang khởi chạy" : agent.on ? "Dừng Qwen" : "Khởi chạy Qwen"}</span>
+          </button>
+          <a class="bar-button bar-icon" href="#/he-thong" aria-label="Hệ thống" aria-current=${section === "system" ? "page" : undefined}><${GearIcon} /></a>
+        </header>
+        <nav class="topnav" aria-label="Điều hướng chính">
+          <div class="nav-list">
             ${nav("home", "#/", html`<${DashboardIcon} />`, "Tổng quan")}
-            ${nav("projects", "#/du-an", html`<${StackIcon} />`, "Dự án", loaded ? projects.length : 0)}
+            ${nav("projects", "#/du-an", html`<${StackIcon} />`, "Dự án")}
+            ${nav("context", "#/ngu-canh", html`<${ReaderIcon} />`, "Ngữ cảnh")}
             ${nav("backup", "#/sao-luu", html`<${UploadIcon} />`, "Sao lưu")}
             ${nav("activity", "#/hoat-dong", html`<${ActivityLogIcon} />`, "Hoạt động")}
             ${nav("system", "#/he-thong", html`<${GearIcon} />`, "Hệ thống")}
-          </nav>
-          <div class="sidebar-foot">
-            <${Text} as="p" size="1" color="gray" className="round-status" role="status">${roundStatus}<//>
-            <${Button} className="qwen-side" variant=${agent.on ? "soft" : "surface"} color=${agent.on ? "green" : undefined}
-              aria-disabled=${agent.starting || !agent.installed}
-              title=${agent.installed ? "Model " + agent.model + " chạy qua Ollama trên máy này" : "Cần cài Ollama để chạy Qwen"}
-              onClick=${() => { if (!agent.starting && agent.installed) toggleAgent(!agent.on); }}>
-              ${agent.starting ? html`<${Spinner} />` : agent.on ? html`<${StopIcon} />` : html`<${PlayIcon} />`}
-              ${agent.starting ? "Đang khởi chạy Qwen" : agent.on ? "Dừng Qwen" : "Khởi chạy Qwen"}
-            <//>
-            <${Button} aria-disabled=${allBusy} aria-label=${syncing ? "Đang đồng bộ" : "Đồng bộ tất cả"}
-              onClick=${() => { if (!allBusy) requestSync(null); }}>
-              ${syncing ? html`<${Spinner} />` : html`<${UpdateIcon} />`}
-              <span>${syncing ? "Đang đồng bộ" : html`Đồng bộ<span class="sync-word"> tất cả</span>`}</span>
-            <//>
           </div>
-        </aside>
+          <p class="round-status">${roundStatus}</p>
+        </nav>
         <main id="main" tabIndex="-1">
-          <${VisuallyHidden} role="status">${live}<//>
           ${error && html`
             <${Box} mb="5" maxWidth="1120px" mx="auto">
               <${Callout.Root} color="red" role="alert">
@@ -1145,14 +1595,25 @@ function App() {
             <${ProjectsPage} data=${data} loaded=${loaded} missing=${route.view === "project" ? route.project : null}
               onSync=${requestSync} onUpdate=${updateProject} announce=${setLive} />`}
           ${shown && html`
-            <${ProjectPage} key=${shown.name} project=${shown} files=${catalog.files.filter((file) => file.project === shown.name)} onSync=${requestSync} onUpdate=${updateProject}
-              announce=${setLive} showError=${showError} />`}
+            <${ProjectPage} key=${shown.name} project=${shown} files=${catalog.files.filter((file) => file.project === shown.name)}
+              stamp=${data.backup.lastBackup} onSync=${requestSync} onUpdate=${updateProject} announce=${setLive} showError=${showError} />`}
+          ${(route.view === "context" || route.view === "file") && html`
+            <${Browser} files=${catalog.files} current=${route.view === "file" ? route.file : ""}>
+              ${route.view === "context"
+                ? html`<${ContextPage} query=${route.query} names=${names} stamp=${data.backup.lastBackup} announce=${setLive} showError=${showError} />`
+                : html`<${FilePage} key=${route.file} path=${route.file} files=${catalog.files} announce=${setLive} />`}
+            <//>`}
           ${route.view === "backup" && html`<${BackupPage} backup=${data.backup} agent=${data.agent} catalog=${catalog} loaded=${loaded} onRun=${runBackup}
               onSave=${saveBackupSettings} onAgent=${toggleAgent} announce=${setLive} />`}
-          ${route.view === "file" && html`<${FilePage} key=${route.file} path=${route.file} files=${catalog.files} announce=${setLive} />`}
           ${route.view === "activity" && html`<${ActivityPage} data=${data} loaded=${loaded} />`}
-          ${route.view === "system" && html`<${SystemPage} sync=${sync} system=${system} onSave=${saveSyncSettings} />`}
+          ${route.view === "system" && html`<${SystemPage} sync=${sync} system=${system} doctor=${doctor} onSave=${saveSyncSettings} />`}
         </main>
+        <${Button} className="fab" size="4" radius="full" color="gray" highContrast aria-disabled=${allBusy}
+          aria-label=${syncing ? "Đang đồng bộ" : "Đồng bộ tất cả dự án"} onClick=${() => { if (!allBusy) requestSync(null); }}>
+          ${syncing ? html`<${Spinner} />` : html`<${UpdateIcon} width="18" height="18" />`}
+          <span class="fab-word">${syncing ? "Đang đồng bộ" : "Đồng bộ tất cả"}</span>
+        <//>
+        <div class="snackbar" role="status" data-open=${live ? "true" : undefined}>${live}</div>
       </div>
     <//>`;
 }

@@ -50,20 +50,53 @@ class HubTest(unittest.TestCase):
         git(seed, "commit", "-m", "Cập nhật")
         git(seed, "push", "origin", "HEAD:main")
 
-    def test_project_with_sync_off_is_skipped_in_rounds_but_can_be_synced_by_hand(self):
+    def commit_locally(self, name, file="rieng.txt"):
+        (self.root / name / file).write_text("của tôi\n", encoding="utf-8")
+        git(self.root / name, "add", "-A")
+        git(self.root / name, "commit", "-m", "Commit trên máy")
+
+    def test_disabled_project_is_never_pulled_or_pushed(self):
         seed_off, seed_on = self.make_project("tat"), self.make_project("bat")
         self.push_change(seed_off)
         self.push_change(seed_on)
-        self.hub.update_project({"name": "tat", "sync": False})
+        self.hub.update_project({"name": "tat", "enabled": False, "autoPush": True})
         run = self.hub.sync_all("schedule")
         self.assertEqual((run["projects"], run["updated"]), (1, 1))
         self.hub.cache.clear()
-        self.assertEqual(self.hub.project("tat")["behind"], 0)  # never fetched, so the hub does not know of the commit
-        self.assertIsNone(self.hub.project("tat")["lastSync"])
-        self.assertFalse(self.hub.project("tat")["sync"])
-        self.assertEqual(self.hub.sync("tat", force=True)["state"], "updated")
+        project = self.hub.project("tat")
+        self.assertEqual((project["enabled"], project["behind"], project["lastSync"]), (False, 0, None))  # never fetched
+        for attempt in (lambda: self.hub.sync("tat", force=True), lambda: self.hub.start_sync("tat")):
+            with self.assertRaises(ValueError):
+                attempt()
+        self.hub.update_project({"name": "tat", "enabled": True})
+        self.assertEqual(self.hub.sync("tat")["state"], "updated")
         with self.assertRaises(ValueError):
-            self.hub.update_project({"name": "tat", "sync": "không"})
+            self.hub.update_project({"name": "tat", "enabled": "không"})
+
+    def test_auto_push_sends_local_commits_only_when_it_is_on(self):
+        self.make_project("day")
+        self.commit_locally("day")
+        self.assertEqual(self.hub.sync("day", force=True)["state"], "current")  # off by default, even by hand
+        self.assertEqual(self.hub.project("day")["ahead"], 1)
+        self.hub.update_project({"name": "day", "autoPush": True})
+        run = self.hub.sync_all("schedule")
+        self.assertEqual((run["pushed"], run["ok"]), (1, True))
+        self.hub.cache.clear()
+        self.assertEqual(self.hub.project("day")["ahead"], 0)
+        log = subprocess.run(["git", "-C", str(self.base / "day.git"), "log", "--format=%s", "main"],
+                             capture_output=True, text=True).stdout
+        self.assertIn("Commit trên máy", log)
+        self.assertEqual(self.hub.store.read()["log"][0]["state"], "pushed")
+
+    def test_auto_push_never_forces_over_a_diverged_remote(self):
+        seed = self.make_project("lech")
+        self.commit_locally("lech")
+        self.push_change(seed)
+        self.hub.update_project({"name": "lech", "autoPush": True})
+        self.assertEqual(self.hub.sync("lech", force=True)["state"], "diverged")
+        log = subprocess.run(["git", "-C", str(self.base / "lech.git"), "log", "--format=%s", "main"],
+                             capture_output=True, text=True).stdout
+        self.assertNotIn("Commit trên máy", log)
 
     def test_clean_project_is_fast_forwarded(self):
         seed = self.make_project("sach")

@@ -99,8 +99,21 @@ def detail(path):
     return result
 
 
-def fetch_and_update(path, auto, force):
-    """Fetch, then fast-forward when that is safe. Returns {state, message}."""
+def push_ahead(path, current):
+    """Push the branch's own commits to the branch it tracks. Never forces, never commits."""
+    _, remote, _ = git(path, "config", f"branch.{current['branch']}.remote")
+    _, ref, _ = git(path, "config", f"branch.{current['branch']}.merge")
+    if not remote or not ref:
+        return {"state": "skipped", "message": "Không rõ nhánh trên remote để đẩy lên."}
+    code, _, error = git(path, "push", remote, f"HEAD:{ref}", timeout=120)
+    if code:
+        return {"state": "error", "message": "Không đẩy được lên remote: " + short_error(error)}
+    return {"state": "pushed", "message": f"Đã đẩy {current['ahead']} commit lên remote.", "count": current["ahead"]}
+
+
+def fetch_and_update(path, auto, force, push=False):
+    """Fetch, fast-forward when that is safe, and push the branch's own commits when push is on.
+    Returns {state, message}."""
     code, _, error = git(path, "fetch", timeout=120)
     if code:
         return {"state": "error", "message": "Không tải được từ remote: " + short_error(error)}
@@ -110,13 +123,15 @@ def fetch_and_update(path, auto, force):
     if not current["upstream"]:
         return {"state": "skipped", "message": "Nhánh hiện tại chưa theo dõi nhánh nào trên remote."}
     behind, ahead = current["behind"], current["ahead"]
+    if not behind and ahead and push:
+        return push_ahead(path, current)
     if not behind:
         return {"state": "current", "message": "Đã ở phiên bản mới nhất."}
     if ahead:
         return {"state": "diverged", "message":
                 f"Nhánh có {ahead} commit riêng và chậm {behind} commit so với remote. Cần gộp thủ công."}
     if not auto and not force:
-        return {"state": "behind", "message": f"Có {behind} commit mới. Tự cập nhật đang tắt cho dự án này."}
+        return {"state": "behind", "message": f"Có {behind} commit mới. Tự động pull đang tắt cho dự án này."}
     if current["dirty"] and not force:
         return {"state": "skipped", "message":
                 f"Có {behind} commit mới nhưng còn {current['dirty']} tệp sửa dở. "

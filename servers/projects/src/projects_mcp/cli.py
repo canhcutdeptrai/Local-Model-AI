@@ -57,7 +57,7 @@ def main(argv=None):
         sync = project["lastSync"]
         if sync and sync["state"] != "current":
             print(f"{project['name']}: {sync['message']}")
-    print(f"{'OK' if run['ok'] else 'FAILED'}: {run['projects']} dự án, {run['updated']} cập nhật, "
+    print(f"{'OK' if run['ok'] else 'FAILED'}: {run['projects']} dự án, {run['updated']} cập nhật, {run['pushed']} đẩy, "
           f"{run['held']} giữ nguyên, {run['error']} lỗi, {run['seconds']} giây")
     return 0 if run["ok"] else 1
 

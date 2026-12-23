@@ -1,4 +1,7 @@
 """Hub: danh sách dự án, các lượt đồng bộ, ghi chú, tài liệu tham khảo và sao lưu ngữ cảnh của từng dự án."""
+import shutil
+import sqlite3
+import sys
 import threading
 import time
 from datetime import datetime
@@ -6,6 +9,7 @@ from pathlib import Path
 
 from . import backup as hub_backup
 from . import config as hub_config
+from . import context as hub_context
 from . import gitops
 from .qwen import Qwen
 from .qwen import status as qwen_status
@@ -36,6 +40,7 @@ class Hub:
         self.config = hub_config.load(self.config_file)
         self.root = Path(root).expanduser().resolve() if root else hub_config.projects_root(self.config)
         self.store = Store(data_dir or hub_config.DATA_DIR)
+        self.index = hub_context.Index(self.store.dir)
         self.lock = threading.RLock()
         self.syncing = set()
         self.pending = set()
@@ -68,7 +73,8 @@ class Hub:
                 "name": name,
                 "path": str(path),
                 "git": is_git,
-                "sync": conf.get("sync", True),
+                "enabled": conf.get("enabled", conf.get("sync", True)),
+                "autoPush": conf.get("autoPush", False),
                 "backup": conf.get("backup", True),
                 "autoUpdate": conf.get("autoUpdate", True),
                 "notes": conf.get("notes", ""),
@@ -122,9 +128,9 @@ class Hub:
     def update_project(self, body):
         self.project_path(body.get("name"))
         changes = {}
-        # sync: include the project in sync rounds. backup: include its context and chat history in backups.
-        # autoUpdate: fast-forward it after fetching.
-        for key in ("sync", "backup", "autoUpdate"):
+        # enabled: the hub may fetch, pull and push the project at all. autoUpdate: pull (fast-forward) after
+        # fetching. autoPush: push the branch's own commits. backup: include its context and chat history in backups.
+        for key in ("enabled", "backup", "autoUpdate", "autoPush"):
             if key in body:
                 if not isinstance(body[key], bool):
                     raise ValueError("Giá trị bật/tắt không hợp lệ.")
@@ -152,13 +158,15 @@ class Hub:
         path = self.project_path(name)
         if not gitops.is_repo(path):
             return None
+        conf = self.store.read()["projects"].get(name, {})
+        if not conf.get("enabled", conf.get("sync", True)):
+            raise ValueError("Dự án này đang bị vô hiệu hóa nên hub không pull hay push. Hãy kích hoạt lại trước.")
         with self.lock:
             if name in self.syncing:
                 return None
             self.syncing.add(name)
-        auto = self.store.read()["projects"].get(name, {}).get("autoUpdate", True)
         try:
-            result = gitops.fetch_and_update(path, auto, force)
+            result = gitops.fetch_and_update(path, conf.get("autoUpdate", True), force, conf.get("autoPush", False))
         except Exception as error:  # A failed project must not stop the round.
             result = {"state": "error", "message": "Không đồng bộ được: " + str(error)[:200]}
         result["at"] = now_ms()
@@ -167,7 +175,7 @@ class Hub:
             conf = state["projects"].setdefault(name, {})
             changed = result["message"] != (conf.get("lastSync") or {}).get("message")
             conf["lastSync"] = result
-            if result["state"] == "updated" or (result["state"] != "current" and changed):
+            if result["state"] in ("updated", "pushed") or (result["state"] != "current" and changed):
                 state["log"].insert(0, {"at": result["at"], "project": name,
                                         "state": result["state"], "message": result["message"]})
                 del state["log"][MAX_LOG:]
@@ -182,13 +190,14 @@ class Hub:
         """One round over every project. Returns the run summary that is also written to the logs."""
         saved = self.store.read()["projects"]
         names = [path.name for path in self.project_dirs()
-                 if gitops.is_repo(path) and saved.get(path.name, {}).get("sync", True)]
+                 if gitops.is_repo(path)
+                 and saved.get(path.name, {}).get("enabled", saved.get(path.name, {}).get("sync", True))]
         started = time.time()
         # Queued projects count as syncing, so the interface keeps watching the whole round.
         with self.lock:
             self.pending.update(names)
         self.store.update(lambda state: state.update(lastRound=now_ms()))
-        counts = {"updated": 0, "current": 0, "held": 0, "error": 0}
+        counts = {"updated": 0, "pushed": 0, "current": 0, "held": 0, "error": 0}
         for name in names:
             with self.lock:
                 self.pending.discard(name)
@@ -197,7 +206,7 @@ class Hub:
             except ValueError:
                 continue
             if result:
-                key = result["state"] if result["state"] in ("updated", "current", "error") else "held"
+                key = result["state"] if result["state"] in ("updated", "pushed", "current", "error") else "held"
                 counts[key] += 1
         run = {"at": now_ms(), "trigger": trigger, "ok": not counts["error"], "projects": len(names),
                "seconds": round(time.time() - started, 1), **counts}
@@ -209,14 +218,15 @@ class Hub:
         self.store.update(record)
         self.store.append_run(
             f"{datetime.now():%Y-%m-%d %H:%M} {'OK' if run['ok'] else 'FAILED'} {trigger} "
-            f"du_an={run['projects']} cap_nhat={run['updated']} giu_nguyen={run['held']} "
+            f"du_an={run['projects']} cap_nhat={run['updated']} day={run['pushed']} giu_nguyen={run['held']} "
             f"loi={run['error']} {run['seconds']}s")
         return run
 
     def start_sync(self, name=None):
         """Sync in the background. One named project is a manual request, so it may update a dirty tree."""
         if name is not None:
-            self.project_path(name)
+            if not self.project(name)["enabled"]:
+                raise ValueError("Dự án này đang bị vô hiệu hóa nên hub không pull hay push.")
             threading.Thread(target=self.sync, args=(name, True), daemon=True).start()
         else:
             threading.Thread(target=self.sync_all, daemon=True).start()
@@ -305,6 +315,10 @@ class Hub:
                 state["backupProjects"] = found.projects
 
             self.store.update(record)
+            try:
+                self.reindex()
+            except (OSError, sqlite3.Error):
+                pass  # The index is rebuilt from the backup on the next run; a failure here must not fail the backup.
             self.store.append_run(
                 f"{datetime.now():%Y-%m-%d %H:%M} {'OK' if run['ok'] else 'FAILED'} {trigger} may={machine} "
                 f"tep={run['files']} chep={copied} xoa={deleted} che={run['masked']} bo_qua={len(found.skipped)} "
@@ -375,3 +389,151 @@ class Hub:
         self.config = hub_config.load(self.config_file)
         settings = self.config["backup"]
         return settings["enabled"] and now_ms() - self.store.read()["lastBackup"] >= settings["hours"] * 3600000
+
+    # Context index: full text stays in SQLite on this machine, agents get only the matching parts
+
+    def backup_target(self):
+        return self.backup_repo() / hub_backup.machine_name(self.config["backup"]["machine"])
+
+    def reindex(self, rebuild=False):
+        """Make the index mirror the backed-up Markdown files. Returns {indexed, removed}."""
+        target = self.backup_target()
+        if rebuild:  # Command output and text that agents added cannot be rebuilt, so they stay.
+            self.index.purge(kinds=hub_context.SYNCED)
+        files = [(entry["project"], entry["path"], entry["kind"], entry["title"], target / entry["path"])
+                 for entry in hub_backup.list_files(target) if entry["kind"] != "shared"]  # index.md and shared-context.md only list the other files
+        indexed, removed = self.index.sync(files)
+        return {"indexed": indexed, "removed": removed}
+
+    def search(self, queries, project=None, limit=5, count=True):
+        if isinstance(queries, str):
+            queries = [queries]
+        if not isinstance(queries, list) or not any(isinstance(query, str) and query.strip() for query in queries):
+            raise ValueError("Cần ít nhất một câu tìm kiếm.")
+        if project:
+            self.known_project(project)
+        return self.index.search(queries, project or None, max(1, min(limit if isinstance(limit, int) else 5, 20)), count)
+
+    def known_project(self, name):
+        """A project on disk, or one that only lives on in the backup and the index."""
+        try:
+            self.project_path(name)
+        except ValueError:
+            if not any(row["project"] == name for row in self.index.stats()["projects"]):
+                raise
+
+    def context_stats(self):
+        stats = self.index.stats()
+        stats["recent"] = [source for source in self.index.sources() if source["kind"] not in hub_context.SYNCED][:20]
+        return stats
+
+    def index_text(self, project, label, text=None, path=None):
+        """Index text an agent wants to keep out of its context: given directly, or read from a file in the project."""
+        folder = self.project_path(project)
+        label = " ".join(str(label or "").split())[:120]
+        if not label:
+            raise ValueError("Cần đặt nhãn cho nội dung.")
+        if path:
+            file = (folder / str(path)).resolve()
+            if folder.resolve() not in file.parents or not file.is_file():
+                raise ValueError("Chỉ lập chỉ mục được tệp nằm trong thư mục của dự án.")
+            if file.stat().st_size > hub_backup.MAX_PREVIEW:
+                raise ValueError("Tệp lớn hơn 2 MB.")
+            text = file.read_text(encoding="utf-8", errors="replace")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("Cần text hoặc path.")
+        text, masked = hub_backup.mask_secrets(text)
+        return {"label": "manual/" + label, "bytes": hub_context.size(text), "masked": masked,
+                "chunks": self.index.index_text(project, "manual/" + label, text, "manual", label)}
+
+    def purge_index(self, project=None, label=None):
+        if not project and label:
+            raise ValueError("Cần tên dự án khi xóa một nguồn.")
+        return {"removed": self.index.purge(project or None, label or None)}
+
+    def execute(self, project, language, code, intent="", timeout=120):
+        """Run a command for an agent inside a project folder and return only a bounded part of what it prints.
+        Offered over MCP only: the agent already has a shell there, the web page does not."""
+        path = self.project_path(project)
+        if not self.project(project)["enabled"]:
+            raise ValueError("Dự án này đang bị vô hiệu hóa nên hub không chạy lệnh trong đó.")
+        return self.index.run(path, language, code, intent if isinstance(intent, str) else "", timeout, project)
+
+    def resume(self, name):
+        """A state block of at most STATE_BUDGET bytes that tells an agent where a project stands."""
+        try:
+            project = self.project(name)
+        except ValueError:
+            self.known_project(name)
+            project = None
+        lines = [f"# {name}"]
+        if project is None:
+            lines.append("Thư mục dự án không còn trên máy; chỉ còn bản sao lưu.")
+        elif project["git"] and not project.get("gitError"):
+            changes = project["dirty"] + project["untracked"]
+            lines.append(f"Git: nhánh {project['branch'] or 'không rõ'}, đi trước {project['ahead']}, chậm {project['behind']}, "
+                         f"{changes} thay đổi chưa commit. Commit: {project['head']} {project['subject']}")
+            if not project["enabled"]:
+                lines.append("Dự án đang bị vô hiệu hóa: hub không pull, không push.")
+            if project["lastSync"]:
+                lines.append("Đồng bộ gần nhất: " + project["lastSync"]["message"])
+        if project and project["notes"].strip():
+            lines += ["## Ghi chú", hub_context.clip(project["notes"].strip(), 500)]
+        if project and project["refs"]:
+            lines += ["## Tài liệu tham khảo", *("- " + ref for ref in project["refs"][:5])]
+        sources = self.index.sources(name)
+        chats = sorted((source for source in sources if source["kind"] == "chat"), key=lambda row: row["label"], reverse=True)
+        if chats:
+            lines.append(f"## Phiên chat gần đây ({len(chats)} phiên)")
+            lines += [f"- {row['label'].rsplit('/', 1)[-1][:10]} {hub_context.clip(row['title'], 90)}" for row in chats[:6]]
+        context = [source["label"].split("/", 2)[-1] for source in sources if source["kind"] == "context"]
+        if context:
+            lines.append("## Tệp ngữ cảnh đã lập chỉ mục\n" + ", ".join(sorted(context)[:12]))
+        lines.append(f'Tìm chi tiết: ctx_search(queries=[...], project="{name}").')
+        return hub_context.clip("\n".join(lines), hub_context.STATE_BUDGET)
+
+    def doctor(self):
+        """Checks on what the hub depends on: [{name, state: pass|warn|fail, detail, fix}]."""
+        checks = []
+
+        def check(name, state, detail, fix=""):
+            checks.append({"name": name, "state": state, "detail": detail, "fix": "" if state == "pass" else fix})
+
+        version = ".".join(str(part) for part in sys.version_info[:3])
+        check("Python", "pass" if sys.version_info >= (3, 9) else "fail", version, "Cần Python 3.9 trở lên.")
+        git = shutil.which("git")
+        check("Git", "pass" if git else "fail", git or "không tìm thấy", "Cài Git bằng lệnh xcode-select --install.")
+        try:
+            with sqlite3.connect(":memory:") as db:
+                db.execute("CREATE VIRTUAL TABLE probe USING fts5(text, tokenize='trigram')")
+            check("SQLite FTS5", "pass", "SQLite " + sqlite3.sqlite_version + ", có trigram")
+        except sqlite3.Error as failure:
+            check("SQLite FTS5", "fail", str(failure), "Bản Python này thiếu FTS5 hoặc trigram (cần SQLite 3.34 trở lên).")
+        check("Thư mục gốc", "pass" if self.root.is_dir() else "fail", str(self.root), "Sửa root trong config/hub.json.")
+        try:
+            probe = self.store.dir / ".doctor"
+            probe.write_text("")
+            probe.unlink()
+            check("Thư mục dữ liệu", "pass", str(self.store.dir))
+        except OSError as failure:
+            check("Thư mục dữ liệu", "fail", str(failure), "Hub cần quyền ghi vào thư mục dữ liệu.")
+        try:
+            stats = self.index.stats()
+            check("Chỉ mục ngữ cảnh", "pass" if stats["sources"] else "warn",
+                  f"{stats['sources']} nguồn, {stats['chunks']} đoạn", "Chạy một lượt sao lưu để lập chỉ mục.")
+        except sqlite3.Error as failure:
+            check("Chỉ mục ngữ cảnh", "fail", str(failure), "Xóa data/context.db rồi lập lại chỉ mục.")
+        state, settings = self.store.read(), self.config["backup"]
+        last = state["backups"][0] if state["backups"] else None
+        check("Lượt sao lưu gần nhất", "warn" if not last else "pass" if last["ok"] else "fail",
+              "chưa có" if not last else last["error"] or f"{last['files']} tệp, git {last['git']}",
+              "Chạy sao lưu ở trang Sao lưu." if not last else "Xem lỗi ở trang Sao lưu.")
+        check("Remote sao lưu", "pass" if settings["remote"] else "warn", settings["remote"] or "chưa đặt",
+              "Bản sao lưu chỉ nằm trên máy. Đặt địa chỉ repo GitHub riêng tư ở trang Sao lưu.")
+        agent = self.agent_status()
+        check("Ollama", "pass" if agent.get("installed") else "warn",
+              "đã cài" if agent.get("installed") else "chưa cài", "Chỉ cần khi dùng nút Khởi chạy Qwen.")
+        check("Tác vụ nền launchd", "pass" if LAUNCH_AGENT.exists() else "warn",
+              "đã cài" if LAUNCH_AGENT.exists() else "chưa cài",
+              "Không bắt buộc. Hub vẫn chạy theo lịch khi trang web đang mở. Cài bằng scripts/register-sync-task.sh --register.")
+        return checks

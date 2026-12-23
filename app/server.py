@@ -2,6 +2,7 @@
 import argparse
 import json
 import signal
+import sqlite3
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -56,7 +57,7 @@ class Handler(BaseHTTPRequestHandler):
         """Run a hub action and report the outcome as JSON."""
         try:
             self.send_json(200, {"ok": True, "result": action(*args)})
-        except (AttributeError, KeyError, TypeError, ValueError) as error:
+        except (AttributeError, KeyError, TypeError, ValueError, sqlite3.Error) as error:
             self.send_json(400, {"ok": False, "error": str(error) or "Dữ liệu gửi lên không hợp lệ."})
         except OSError:
             self.send_json(500, {"ok": False, "error": "Không ghi được dữ liệu của hub."})
@@ -77,6 +78,19 @@ class Handler(BaseHTTPRequestHandler):
             return
         if url.path == "/api/backup/file":
             self.answer(HUB.backup_file, parse_qs(url.query).get("path", [""])[0])
+            return
+        query = parse_qs(url.query)
+        if url.path == "/api/search":
+            self.answer(HUB.search, query.get("q", [""])[0], query.get("project", [""])[0], 8, False)
+            return
+        if url.path == "/api/context":
+            self.answer(HUB.context_stats)
+            return
+        if url.path == "/api/doctor":
+            self.answer(HUB.doctor)
+            return
+        if url.path == "/api/resume":
+            self.answer(HUB.resume, query.get("name", [""])[0])
             return
         if url.path == "/api/project":
             self.answer(HUB.project_detail, parse_qs(url.query).get("name", [""])[0])
@@ -111,12 +125,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlsplit(self.path).path
-        if path not in ("/api/sync", "/api/backup", "/api/agent"):
+        if path not in ("/api/sync", "/api/backup", "/api/agent", "/api/reindex", "/api/purge"):
             self.send_error(404)
             return
         body = self.read_body()
         if body is not None and path == "/api/agent":
             self.answer(HUB.start_agent if body.get("on") is True else HUB.stop_agent)
+        elif body is not None and path == "/api/reindex":
+            self.answer(HUB.reindex, body.get("rebuild") is True)
+        elif body is not None and path == "/api/purge":
+            self.answer(HUB.purge_index, body.get("project"), body.get("label"))
         elif body is not None and path == "/api/backup":
             self.answer(HUB.start_backup)
         elif body is not None:
