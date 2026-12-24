@@ -1,4 +1,4 @@
-/* Bố cục của Local Hub: thanh ứng dụng, thanh điều hướng trên (tab), thanh điều hướng dưới, nút nổi, snackbar.
+/* Bố cục của Local Hub: thanh ứng dụng, thanh điều hướng trên (tab), thanh điều hướng dưới, snackbar.
    Thành phần bên trong là Radix Themes. Màu chủ đạo là đen và trắng (thang gray của Radix), xanh dương (accent)
    chỉ đánh dấu mục đang chọn, liên kết, focus và việc đang chạy; đỏ chỉ dùng cho lỗi.
    Không đặt mã màu cố định: mọi màu, khoảng cách và bo góc lấy từ biến của Radix. */
@@ -100,24 +100,17 @@ a { color: inherit; }
 h1:focus-visible { border-radius: var(--radius-2); }
 [aria-disabled="true"] { cursor: progress; }
 
-main { min-width: 0; padding: var(--space-6) var(--md-gutter) 112px; }
+main { min-width: 0; padding: var(--space-6) var(--md-gutter) var(--space-9); }
 .page { display: flex; flex-direction: column; gap: var(--space-5); }
 
 .rt-Button { font-weight: 500; }
 /* Tiêu đề thẻ cao bằng một nút, nên thẻ có nút và thẻ không có nút vẫn thẳng hàng với nhau. */
 .panel-head { min-height: var(--space-6); }
 
-/* Nút hành động nổi (FAB) */
-.fab.rt-Button {
-  position: fixed; right: var(--md-gutter); bottom: var(--space-6); z-index: 15;
-  height: 56px; padding: 0 var(--space-5); gap: var(--space-3);
-  box-shadow: var(--shadow-4); transition: bottom 160ms ease;
-}
-
 /* Snackbar: thông báo ngắn, tự ẩn. Vùng này luôn có trong trang để trình đọc màn hình đọc được nội dung mới. */
 .snackbar {
   position: fixed; left: var(--md-gutter); bottom: var(--space-6); z-index: 16;
-  box-sizing: border-box; max-width: min(560px, calc(100vw - 300px)); min-height: 48px;
+  box-sizing: border-box; max-width: min(560px, calc(100vw - 2 * var(--space-5))); min-height: 48px;
   display: flex; align-items: center; padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-2); background: var(--gray-12); color: var(--gray-1);
   font-size: var(--font-size-2); line-height: 1.4; box-shadow: var(--shadow-5); overflow-wrap: anywhere;
@@ -284,7 +277,7 @@ main { min-width: 0; padding: var(--space-6) var(--md-gutter) 112px; }
 .markdown img { max-width: 100%; }
 
 @media (prefers-reduced-motion: reduce) {
-  .snackbar, .fab.rt-Button, .tree-folder > summary svg { transition: none; }
+  .snackbar, .tree-folder > summary svg { transition: none; }
 }
 
 /* Bảng dự án: khi hẹp dần, bỏ cột commit, rồi cột nhánh, rồi đưa trạng thái xuống dưới tên dự án. */
@@ -337,24 +330,16 @@ main { min-width: 0; padding: var(--space-6) var(--md-gutter) 112px; }
   .nav-item[aria-current="page"] svg { outline: 6px solid var(--accent-a4); background: var(--accent-a4); border-radius: 9999px; }
   .file-bar { position: static; }
   .nav-word { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-  main { padding: var(--space-5) var(--md-gutter) calc(var(--md-nav-height) + 96px); }
+  main { padding: var(--space-5) var(--md-gutter) calc(var(--md-nav-height) + var(--space-8)); }
   .tree-item, .tree-folder > summary { min-height: 44px; }
-  .fab.rt-Button { right: var(--space-4); bottom: calc(var(--md-nav-height) + var(--space-4)); }
   .snackbar { left: var(--space-3); right: var(--space-3); bottom: calc(var(--md-nav-height) + var(--space-3)); max-width: none; }
-  .has-snack .fab.rt-Button { bottom: calc(var(--md-nav-height) + 76px); }
 }
 
 @media (max-width: 519px) {
   .col-name { white-space: normal; overflow-wrap: anywhere; }
   .seg-count { display: none; }
-  .fab.rt-Button { width: 56px; padding: 0; }
-  .fab-word { display: none; }
   .filter-bar .rt-SegmentedControlRoot { width: 100%; min-width: 0; }
   .filter-bar .rt-SegmentedControlItemLabel { padding: 0 var(--space-1); }
   .search-panel .rt-SelectTrigger { max-width: none; }
 }
 
-@media (max-width: 439px) {
-  /* Nút Đồng bộ trong bảng chỉ còn biểu tượng; tên nút vẫn có trong aria-label. */
-  .col-action .btn-word { display: none; }
-}

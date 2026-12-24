@@ -376,13 +376,15 @@ function ProjectsPage({ data, loaded, missing, onSync, onUpdate, announce }) {
                   <//>
                   <${Table.Cell} justify="end" className="col-action">
                     <${Flex} gap="2" justify="end" align="center">
-                      ${project.git && html`<${SyncButton} project=${project} onSync=${onSync} />`}
                       ${project.git && html`
                         <${DropdownMenu.Root}>
                           <${DropdownMenu.Trigger}>
                             <${IconButton} variant="ghost" color="gray" aria-label=${"Thao tác khác với " + project.name}><${DotsHorizontalIcon} /><//>
                           <//>
-                          <${DropdownMenu.Content} align="end">
+                          <${DropdownMenu.Content} align="end" color="gray" highContrast>
+                            <${DropdownMenu.Item} disabled=${project.syncing || project.enabled === false}
+                              onSelect=${() => onSync(project.name)}>${project.syncing ? "Đang đồng bộ…" : "Đồng bộ ngay"}<//>
+                            <${DropdownMenu.Separator} />
                             <${DropdownMenu.CheckboxItem} checked=${project.autoUpdate} disabled=${project.enabled === false}
                               onCheckedChange=${async (checked) => {
                                 await onUpdate(project.name, { autoUpdate: checked });
@@ -1523,7 +1525,6 @@ function App() {
 
   const { projects, sync, agent } = data;
   const syncing = projects.some((project) => project.syncing);
-  const allBusy = syncing || !projects.some((project) => project.git && project.enabled !== false);
   const section = route.view === "project" ? "projects"
     : route.view === "file" ? "context"
     : route.view;
@@ -1547,7 +1548,7 @@ function App() {
         event.preventDefault();
         document.getElementById("main").focus();
       }}>Đến nội dung chính</a>
-      <div class=${"shell" + (live ? " has-snack" : "")}>
+      <div class="shell">
         <header class="appbar">
           <a class="brand" href="#/" aria-label="Local Hub, về trang Tổng quan">
             <span class="brand-mark" aria-hidden="true"><${ArchiveIcon} width="20" height="20" /></span>
@@ -1608,11 +1609,6 @@ function App() {
           ${route.view === "activity" && html`<${ActivityPage} data=${data} loaded=${loaded} />`}
           ${route.view === "system" && html`<${SystemPage} sync=${sync} system=${system} doctor=${doctor} onSave=${saveSyncSettings} />`}
         </main>
-        <${Button} className="fab" size="4" radius="full" color="gray" highContrast aria-disabled=${allBusy}
-          aria-label=${syncing ? "Đang đồng bộ" : "Đồng bộ tất cả dự án"} onClick=${() => { if (!allBusy) requestSync(null); }}>
-          ${syncing ? html`<${Spinner} />` : html`<${UpdateIcon} width="18" height="18" />`}
-          <span class="fab-word">${syncing ? "Đang đồng bộ" : "Đồng bộ tất cả"}</span>
-        <//>
         <div class="snackbar" role="status" data-open=${live ? "true" : undefined}>${live}</div>
       </div>
     <//>`;

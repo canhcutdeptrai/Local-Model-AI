@@ -133,7 +133,7 @@ Lần chạy đầu, macOS có thể hỏi quyền truy cập thư mục Documen
 | `Local Hub.command` | Tệp khởi chạy: bật máy chủ và mở trình duyệt. |
 | `run.py` | Điểm vào cho web, `sync`, `status` và `mcp`. |
 | `servers/projects/` | Lõi nghiệp vụ và máy chủ MCP, kèm kiểm thử. |
-| `app/` | Máy chủ web và giao diện (`app/static/`), viết bằng React và Radix Themes, màu đen trắng với xanh dương phụ trợ (thanh ứng dụng, thanh điều hướng trên, nút hành động nổi, snackbar). Thư viện lưu sẵn trong `app/static/vendor/`, nên giao diện chạy được khi không có mạng. |
+| `app/` | Máy chủ web và giao diện (`app/static/`), viết bằng React và Radix Themes, màu đen trắng với xanh dương phụ trợ (thanh ứng dụng, thanh điều hướng trên, snackbar). Thư viện lưu sẵn trong `app/static/vendor/`, nên giao diện chạy được khi không có mạng. |
 | `config/hub.json` | Thư mục gốc, cổng, danh sách bỏ qua, chu kỳ đồng bộ. Không chứa bí mật. |
 | `data/` | Trạng thái do hub sinh ra: `state.json`, `context.db` (chỉ mục ngữ cảnh), `sync-run.log`, `backup-run.log` và repo sao lưu `context-backup/`. Git bỏ qua. |
 | `scripts/` | Cài tác vụ nền. |
